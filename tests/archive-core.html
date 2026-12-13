@@ -1,0 +1,35 @@
+<!doctype html><meta charset="utf-8"><title>V8 isolated archive tests</title><pre id="log"></pre><script type="module">
+import {newFamily,editFamily,newPeriod,newVisit,buildSnapshot,stoolStats,summarize} from '../archive-model.mjs';
+import {openArchive} from '../archive-store.mjs';
+const log=document.querySelector('#log');const assert=(label,x)=>{if(!x)throw Error('FAIL '+label);log.textContent+='PASS '+label+'\n';};
+const rejects=async(fn)=>{try{await fn();return false;}catch{return true;}};
+try{
+ const db=await openArchive('LiliTest-'+crypto.randomUUID());
+ let f=newFamily('測試家庭',['測試甲','測試乙']),f2=newFamily('測試家庭',['測試甲']);
+ const id=f.id,pid=f.pets[0].id;await db.saveFamily(f);await db.saveFamily(f2);
+ f=editFamily(f,{name:'重新命名',renames:{[pid]:'測試甲改名'}});await db.saveFamily(f);
+ assert('family and pet IDs survive rename',f.id===id&&f.pets[0].id===pid&&f.id!==f2.id);
+ const c=newPeriod(f.id,'2026-12-14','2026-12-18',5),c2=newPeriod(f2.id,'2026-12-14','2026-12-18',5);await db.savePeriod(c);await db.savePeriod(c2);
+ const a=newVisit(f.id,c.id,'2026-12-14','早'),b=newVisit(f.id,c.id,'2026-12-14','晚');
+ const jpeg=new Blob(['fixture'],{type:'image/jpeg'}),reports={1:jpeg,2:jpeg,3:jpeg};
+ const draft={fields:{'i-m':'測試'},stoolGroups:[{count:'0',valid:true,tags:{}}],health:{medical:[{label:'已餵藥',pets:['測試甲改名']}],observations:[]},followReasons:['軟便','軟便']};
+ const va=await db.saveVisit(buildSnapshot({visit:a,family:f,period:c,draft,photos:{p1:'data:image/png;base64,AAAA'},reports,complete:true}));
+ const vb=await db.saveVisit(buildSnapshot({visit:b,family:f,period:c,draft:{stoolGroups:[{count:'2',valid:true,tags:{}},{count:'',valid:false,tags:{moist:'偏乾'}}]},complete:true}));
+ assert('same date distinct visits and pending render',va.id!==vb.id&&vb.syncState==='pending-render');
+ assert('family boundary',await rejects(()=>db.saveVisit({...va,revision:2,familyId:f2.id,periodId:c2.id})));
+ assert('stale revision rejected',await rejects(()=>db.saveVisit(va)));
+ assert('photo bytes stored unchanged',(await db.get('visits',va.id)).photos.p1==='data:image/png;base64,AAAA');
+ assert('pet assignment ID preserved',va.draft.health.medical[0].petRefs[0].petId===pid);
+ assert('incomplete count distinct from zero',stoolStats([{count:'',tags:{}}]).count===null&&!stoolStats([{count:'0',tags:{}},{count:'',tags:{moist:'偏乾'}}]).zero);
+ const sum=summarize(c,await db.list('visits'));
+ assert('cycle summary automatic and deduplicated',sum.completed===2&&sum.stoolCount===2&&sum.medicalVisits===1&&sum.followUp.length===1&&sum.stoolIncompleteVisits===1);
+ assert('cannot mark incomplete reports synced',await rejects(()=>db.markSync(vb.id,vb.revision,'synced',{familyId:f.id,periodId:c.id,visitId:vb.id,revision:vb.revision})));
+ assert('wrong remote IDs rejected',await rejects(()=>db.markSync(va.id,va.revision,'synced',{familyId:f2.id,periodId:c.id,visitId:va.id,revision:va.revision})));
+ const edited=await db.saveVisit(buildSnapshot({visit:va,family:f,period:c,draft:{...draft,followReasons:['新觀察']},reports,complete:true}));
+ assert('stale upload acknowledgment rejected',!await db.markSync(va.id,va.revision,'synced',{familyId:f.id,periodId:c.id,visitId:va.id,revision:va.revision}));
+ assert('matching revision sync acknowledgement',await db.markSync(edited.id,edited.revision,'synced',{familyId:f.id,periodId:c.id,visitId:edited.id,revision:edited.revision}));
+ assert('previous unsynced visit retained',(await db.queued()).some(q=>q.id===vb.id));
+ assert('separate family list',(await db.visitsFor(f2.id)).length===0);
+ db.close();log.textContent+='ALL V8 CORE CHECKS PASSED';document.title='PASS';
+}catch(e){log.textContent+=String(e.stack||e);document.title='FAIL';}
+</script>

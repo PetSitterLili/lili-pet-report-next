@@ -21,3 +21,7 @@
 - https://developers.google.com/identity/oauth2/web/reference/js-reference
 - https://developers.google.com/workspace/drive/api/guides/create-file
 - https://developers.google.com/workspace/drive/api/guides/manage-uploads
+
+## 實際設定進度
+- 使用者已登入 Box 的 Google Cloud，控制台支援電子郵件確認為保姆帳號。已建立獨立專案 Lili Care Report，project ID: lili-care-report。已按下 Google Drive API 啟用，尚待重新確認啟用狀態。
+- Google Auth Platform 設定精靈已填 Lili Care Report、保姆支援／聯絡電子郵件、外部測試使用者類型。停在使用者資料政策同意畫面，由使用者本人確認後才建立品牌設定。尚未建立 Client ID、設定 test user / scope、上傳測試資料或修改正式站。不升級付費、不修改 CRM。Box 瀏覽器初始控制連線曾中斷，以新分頁與 active tab 恢復操作。

@@ -60,6 +60,29 @@ async function unpack(vault,body,continueFn){
 }
 export class SyncEngine{
  constructor(store,vault){this.store=store;this.vault=vault;this.running=false;}
+ async inspectConflict(kind,id){
+  if(this.running)throw Error('同步進行中，請稍後再查看');
+  if(!tables[kind])throw Error('無效紀錄類型');assertId(id,prefix[kind]);
+  const graph=resolveHeads(await this.vault.inventory()),entry=graph.get(kind+':'+id),local=await this.store.get(tables[kind],id);
+  const files=entry?.conflict?entry.files:entry?.head?[entry.head]:[];
+  const versions=[];
+  for(const file of files){const body=await readHead(this.vault,file);versions.push({hash:file.appProperties.hash,payloadHash:body.payloadHash,remoteRevision:body.revision,record:await unpack(this.vault,body,()=>true)});}
+  let eligible=kind==='visit'&&!!local&&versions.length===1&&!entry?.conflict;
+  if(eligible){const remote=versions[0].record;
+   eligible=local.id===remote.id&&local.familyId===remote.familyId&&local.periodId===remote.periodId&&local.date===remote.date&&local.visitLabel===remote.visitLabel;
+   for(const [k,parentId] of [['family',local.familyId],['period',local.periodId]]){
+    const parent=graph.get(k+':'+parentId),cp=await this.store.cloudGet('head:'+k+':'+parentId),row=await this.store.get(tables[k],parentId);
+    if(!parent?.head||parent.conflict||!cp||cp.hash!==parent.head.appProperties.hash||cp.localRevision!==row?.revision)eligible=false;
+   }
+  }
+  return {kind,id,local,localHash:local?(await packageRecord(kind,local)).payloadHash:null,versions,eligible};
+ }
+ async chooseVisit({id,expectedLocalHash,expectedHead,choice,canChoose=()=>true}){
+  if(this.running||!canChoose(id))throw Error('請先離開正在編輯的趟次');
+  const view=await this.inspectConflict('visit',id),remote=view.versions[0];
+  if(!view.eligible||view.localHash!==expectedLocalHash||remote?.hash!==expectedHead||!canChoose(id))throw Error('版本已變更或父層尚未一致，請重新比較');
+  return this.store.resolveVisit({local:view.local,remote:remote.record,head:{hash:remote.hash,payloadHash:remote.payloadHash,remoteRevision:remote.remoteRevision},choice});
+ }
  async sync({shouldContinue=()=>true,canImport=()=>true,onProgress=()=>{}}={}){
   if(this.running)return {busy:true,errors:[]};this.running=true;const errors=[],result={pushed:0,pulled:0,errors,paused:false};
   const blocked=new Set(),vault=this.vault,store=this.store;

@@ -708,6 +708,7 @@
     function applyDraft(draft) {
         fields.forEach(id=>document.getElementById(id).value=id==='i-s'?'ㄌㄌ':'');
         assignments={};legacyHealth={};archiveContext=draft?.archiveContext||null;
+        document.querySelectorAll('.pet-select').forEach(b=>{delete b.dataset.signature;b.replaceChildren();});
         document.querySelectorAll('.assessment-field input[type="radio"],.assessment-field input[type="checkbox"],input[name="garbage"]').forEach(i=>i.checked=false);
         document.querySelectorAll('.tag-btn').forEach(b=>b.classList.remove('active'));
         document.getElementById('legacy-window-tag').hidden=true;
@@ -998,6 +999,7 @@
       },
       async renderAll(){const result={};for(const n of [1,2,3]){if(!pageBlobs[n])await generate(n,true);if(pageBlobs[n])result[n]=pageBlobs[n].blob;}return result;},
       reports:()=>Object.fromEntries(Object.entries(pageBlobs).map(([k,v])=>[k,v.blob])),
+      restoreReports(reports){for(const n of [1,2,3])if(reports?.[n] instanceof Blob){pageBlobs[n]={blob:reports[n],name:'[ㄌㄌ照護]_'+(document.getElementById('i-h').value||'未命名')+'_'+(archiveContext?.date||'')+'_0'+n+'.jpg'};document.getElementById('dl-'+n).classList.add('active');document.getElementById('gen-'+n).innerText='✅ 已備妥';}},
       jump:jumpTo
     };
 

@@ -16,7 +16,7 @@ export function resolveHeads(files){
   const children=new Set();let bad=false;
   for(const f of graph.values()){const p=f.appProperties;if(p.parent!=='-'){const parent=graph.get(p.parent);if(!parent||Number(parent.appProperties.rev)>=Number(p.rev))bad=true;else children.add(p.parent);}}
   const heads=[...graph.values()].filter(f=>!children.has(f.appProperties.hash));
-  results.set(key,bad||heads.length!==1?{conflict:true,files:heads}:{head:heads[0]});
+  results.set(key,bad||heads.length!==1?{conflict:true,files:heads,graph}:{head:heads[0],graph});
  }
  return results;
 }
@@ -77,7 +77,7 @@ export class SyncEngine{
      try{
       if(remote?.conflict)conflict('發現不同雲端版本，已保留兩份，需人工確認');
       if(!row&&!head)continue;
-      if(cp&&!head)conflict('已同步的雲端版本不存在，不會自行重建或刪除本機');
+      if(cp&&(!head||!remote.graph.has(cp.hash)))conflict('已同步的雲端版本不存在，不會自行重建或刪除本機');
       let body=null;
       if(head){const p=head.appProperties;if(!cp||cp.hash!==p.hash||!row)body=await readHead(vault,head);}
       const parentRecord=row||body?.payload.record;
@@ -109,7 +109,7 @@ export class SyncEngine{
       const manifest={schema:80,kind,entity:id,revision:row.revision,parent,payloadHash:pack.payloadHash,payload:pack.payload},blob=jsonBlob(manifest),hash=await sha256(blob);
       const file=await vault.put({key:hash,hash,role:'manifest',blob,name:kind+'_'+id+'_v'+row.revision+'_'+hash.slice(0,12)+'.json',properties:{kind,entity:id,rev:String(row.revision),parent,payloadHash:pack.payloadHash}});
       // A race can create two immutable siblings; surface rather than choosing a winner.
-      graph=resolveHeads(await vault.inventory());const after=graph.get(key);if(after?.conflict||after?.head&&after.head.appProperties.hash!==hash)conflict('雲端出現分支版本，兩份都保留');
+      graph=resolveHeads(await vault.inventory());const after=graph.get(key);if(after?.conflict||after?.head&&after.head.appProperties.hash!==hash)conflict('雲端出現分支版本，兩份都保留');if(!after?.head)throw Error('等待 Drive 索引確認，稍後重試');
       await checkpoint(kind,row,file);result.pushed++;onProgress({kind,id,pushed:result.pushed,pulled:result.pulled});
      }catch(e){
       if(e instanceof Paused){if(kind==='visit'&&row)await store.markSync(id,row.revision,'waiting');throw e;}

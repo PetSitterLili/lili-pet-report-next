@@ -1,0 +1,51 @@
+<!doctype html><meta charset="utf-8"><title>V8 cloud fixture tests</title><pre id="log"></pre><script type="module">
+import {newFamily,editFamily,newPeriod,newVisit,buildSnapshot,summarize} from '../archive-model.mjs';
+import {openArchive} from '../archive-store.mjs';
+import {DriveVault,sha256,jsonBlob,CloudConflict} from '../drive-vault.mjs';
+import {SyncEngine,resolveHeads} from '../archive-sync.mjs';
+const log=document.querySelector('#log');const assert=(label,ok)=>{if(!ok)throw Error('FAIL '+label);log.textContent+='PASS '+label+'\n';};
+const reject=async(fn)=>{try{await fn();return false;}catch{return true;}};
+class FakeVault{
+ constructor(){this.files=new Map();this.puts=0;this.failAfter=null;this.pauseAfter=null;}
+ async inventory(){return [...this.files.values()].map(x=>x.meta);}
+ async find(key){return (await this.inventory()).filter(f=>f.appProperties.key===key);}
+ async put({key,hash,role,name,blob,properties={}}){
+  if(await sha256(blob)!==hash)throw Error('bad fixture hash');
+  if(this.files.has(key)){const f=this.files.get(key);await this.read(f.meta,key,hash,role);return f.meta;}
+  const meta={id:'file-'+key,parents:['root-fixture'],appProperties:{...properties,key,hash,role},name};
+  this.files.set(key,{meta,blob});this.puts++;
+  if(this.pauseAfter===role){this.pauseAfter=null;this.paused=true;}
+  if(this.failAfter===role){this.failAfter=null;throw Error('fixture: network response lost after file created');}return meta;
+ }
+ async read(file,key,hash,role){const f=this.files.get(key);if(!f||f.meta.id!==file.id||f.meta.appProperties.role!==role||await sha256(f.blob)!==hash)throw new CloudConflict('fixture integrity check failed');return f.blob;}
+}
+try{
+ const a=await openArchive('ResolutionA-'+crypto.randomUUID()),b=await openArchive('ResolutionB-'+crypto.randomUUID()),v=new FakeVault(),sa=new SyncEngine(a,v),sb=new SyncEngine(b,v);
+ const f=newFamily('虛構家庭',['測試毛寶']);await a.saveFamily(f);const p=newPeriod(f.id,'2026-12-14','2026-12-18',1);await a.savePeriod(p);
+ const reports={1:new Blob(['one'],{type:'image/jpeg'}),2:new Blob(['two'],{type:'image/jpeg'}),3:new Blob(['three'],{type:'image/jpeg'})},photos={p1:'data:image/png;base64,AAAA'};
+ const draft={fields:{'i-m':'原始'},stoolGroups:[{count:'1',valid:true,tags:{}}],health:{medical:[]},followReasons:[]};
+ const create=async()=>a.saveVisit(buildSnapshot({visit:newVisit(f.id,p.id,'2026-12-14','早'),family:f,period:p,draft,photos,reports,complete:true}));
+ const edit=async(db,id,note)=>{const old=await db.get('visits',id);return db.saveVisit(buildSnapshot({visit:old,family:f,period:p,draft:{...draft,fields:{'i-m':note}},photos,reports,complete:true}));};
+ const x=await create(),y=await create();await sa.sync();await sb.sync();
+ await edit(a,x.id,'雲端甲');await edit(b,x.id,'本機乙');await edit(a,y.id,'雲端丙');await edit(b,y.id,'本機丁');await sa.sync();const collision=await sb.sync();
+ assert('two divergent visit conflicts detected',collision.errors.filter(e=>e.conflict).length===2);
+ const view=await sb.inspectConflict('visit',x.id);
+ assert('verified comparison contains both notes and full original photos',view.eligible&&view.local.draft.fields['i-m']==='本機乙'&&view.versions[0].record.draft.fields['i-m']==='雲端甲'&&view.versions[0].record.photos.p1===photos.p1);
+ const args={id:x.id,expectedLocalHash:view.localHash,expectedHead:view.versions[0].hash,choice:'local'};
+ assert('active working visit cannot be changed',await reject(()=>sb.chooseVisit({...args,canChoose:()=>false})));
+ assert('stale displayed cloud head rejected',await reject(()=>sb.chooseVisit({...args,expectedHead:'0'.repeat(64)})));
+ await edit(b,x.id,'本機乙補記');assert('stale displayed local hash rejected',await reject(()=>sb.chooseVisit(args)));
+ const fresh=await sb.inspectConflict('visit',x.id);const kept=await sb.chooseVisit({...args,expectedLocalHash:fresh.localHash,expectedHead:fresh.versions[0].hash});
+ assert('local choice increases revision and remains queued',kept.record.revision>fresh.versions[0].remoteRevision&&kept.record.syncState==='waiting');
+ const backup=await b.get('conflicts',kept.backupId);
+ assert('both complete snapshots preserved before local selection',backup.local.draft.fields['i-m']==='本機乙補記'&&backup.remote.draft.fields['i-m']==='雲端甲'&&await backup.local.reports[1].text()==='one'&&backup.remote.photos.p1===photos.p1);
+ const viewY=await sb.inspectConflict('visit',y.id);const chosen=await sb.chooseVisit({id:y.id,expectedLocalHash:viewY.localHash,expectedHead:viewY.versions[0].hash,choice:'remote'});
+ assert('cloud choice uses verified remote and keeps local backup',chosen.record.draft.fields['i-m']==='雲端丙'&&chosen.record.syncState==='synced'&&(await b.get('conflicts',chosen.backupId)).local.draft.fields['i-m']==='本機丁');
+ assert('backup list excludes heavy payloads and does not duplicate statistics',(await b.conflictBackups()).length===2&&(await b.conflictBackups()).every(k=>!k.local&&!k.remote)&&summarize(p,await b.visitsFor(f.id,p.id)).completed===2);
+ const synced=await sb.sync();assert('chosen local becomes new cloud revision, no duplicate visits',!synced.errors.length&&synced.pushed===1&&resolveHeads(await v.inventory()).get('visit:'+x.id).head.appProperties.rev===String(kept.record.revision));
+ await sa.sync();assert('other database receives chosen local version',(await a.get('visits',x.id)).draft.fields['i-m']==='本機乙補記');
+ const remote=resolveHeads(await v.inventory()).get('visit:'+x.id).head,body=JSON.parse(await(await v.read(remote,remote.appProperties.key,remote.appProperties.hash,'manifest')).text());body.payload.record.draft.fields['i-m']='另一雲端分支';body.payloadHash=await sha256(jsonBlob(body.payload));const blob=jsonBlob(body),hash=await sha256(blob);await v.put({key:hash,hash,role:'manifest',name:'synthetic-fork',blob,properties:{kind:'visit',entity:x.id,rev:String(body.revision),parent:body.parent,payloadHash:body.payloadHash}});
+ const fork=await sb.inspectConflict('visit',x.id);assert('ambiguous cloud siblings visible but never auto-selectable',fork.versions.length===2&&!fork.eligible&&await reject(()=>sb.chooseVisit({id:x.id,expectedLocalHash:fork.localHash,expectedHead:fork.versions[0].hash,choice:'remote'})));
+ a.close();b.close();log.textContent+='ALL CONFLICT RESOLUTION CHECKS PASSED';document.title='PASS';
+}catch(e){log.textContent+=String(e.stack||e);document.title='FAIL';}
+</script>

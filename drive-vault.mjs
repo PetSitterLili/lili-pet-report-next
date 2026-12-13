@@ -33,13 +33,15 @@ export class DriveVault{
    if(info.user?.emailAddress?.toLowerCase()!==this.account.toLowerCase())throw Error('請使用ㄌㄌ保姆指定 Google 帳號');
    const roots=await this.list("trashed = false and mimeType = '"+FOLDER+"' and "+prop('liliApp',APP)+' and '+prop('role','root'));
    if(roots.length>1)throw new CloudConflict('找到多個日誌根資料夾，停止同步，請先確認');
-   if(roots.length===1){this.root=safe(roots[0].id);return;}
+   const bound=await this.store.cloudGet('drive-root');
+   if(bound?.rootId&&(!roots.length||roots[0].id!==bound.rootId))throw new CloudConflict('原日誌資料夾不存在或已變更，請先確認，不會建立另一個根資料夾');
+   if(roots.length===1){this.root=safe(roots[0].id);await this.verifyRoot();await this.store.cloudPut('drive-root',{rootId:this.root,account:this.account});return;}
    const id=await this.reserve('root-'+APP);const metadata={id,name:ROOT_NAME,mimeType:FOLDER,appProperties:{liliApp:APP,role:'root'}};
    try{await this.request(BASE+'/files?fields='+encodeURIComponent(FIELDS),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(metadata)});}catch(e){if(e.status!==409)throw e;}
    const root=await this.metadata(id);if(root.trashed||root.mimeType!==FOLDER||root.appProperties?.liliApp!==APP||root.appProperties?.role!=='root')throw new CloudConflict('日誌根資料夾驗證失敗');
    const check=await this.list("trashed = false and mimeType = '"+FOLDER+"' and "+prop('liliApp',APP)+' and '+prop('role','root'));
    if(check.length>1||check.length===1&&check[0].id!==id)throw new CloudConflict('發現不同日誌根資料夾，停止同步');
-   this.root=id;
+   this.root=id;await this.store.cloudPut('drive-root',{rootId:id,account:this.account});
   }catch(e){this.disconnect();throw e;}
  }
  async verifyRoot(){if(!this.connected())throw new AuthRequired();const m=await this.metadata(this.root);if(m.trashed||m.mimeType!==FOLDER||m.appProperties?.liliApp!==APP||m.appProperties?.role!=='root')throw new CloudConflict('專屬日誌資料夾已變更，停止同步');}

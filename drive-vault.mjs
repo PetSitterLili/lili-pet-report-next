@@ -12,14 +12,15 @@ export const jsonBlob=v=>new Blob([JSON.stringify(canonical(v))],{type:'applicat
 export class CloudConflict extends Error{constructor(message){super(message);this.name='CloudConflict';}}
 export class AuthRequired extends Error{constructor(message='Google 授權已到期，請重新連接；本機資料保留'){super(message);this.name='AuthRequired';}}
 export class DriveVault{
- constructor(store,{fetcher=(...args)=>globalThis.fetch(...args),account=ACCOUNT,mode='production'}={}){if(!['production','test'].includes(mode))throw Error('無效日誌環境');this.store=store;this.fetcher=fetcher;this.account=account;this.mode=mode;this.app=mode==='test'?APP+'-test':APP;this.rootName=mode==='test'?ROOT_NAME+'_隔離測試':ROOT_NAME;this.bindingKey=mode==='test'?'drive-root-test':'drive-root';this.token=null;this.expires=0;this.root=null;}
+ constructor(store,{fetcher=(...args)=>globalThis.fetch(...args),account=ACCOUNT,mode='production'}={}){if(!['production','test'].includes(mode))throw Error('無效日誌環境');this.store=store;this.fetcher=fetcher;this.account=account;this.mode=mode;this.app=mode==='test'?APP+'-test':APP;this.rootName=mode==='test'?ROOT_NAME+'_隔離測試':ROOT_NAME;this.bindingKey=mode==='test'?'drive-root-test':'drive-root';this.token=null;this.expires=0;this.root=null;this.sessions=new Map();}
  connected(){return !!this.token&&Date.now()<this.expires-10000&&!!this.root;}
- disconnect(){this.token=null;this.expires=0;this.root=null;}
- async request(url,options={},raw=false){
+ disconnect(){this.token=null;this.expires=0;this.root=null;this.sessions.clear();}
+ async request(url,options={},raw=false,allowIncomplete=false){
   if(!this.token||Date.now()>=this.expires-10000)throw new AuthRequired();
   const u=new URL(url);if(u.protocol!=='https:'||u.hostname!=='www.googleapis.com'||!/^\/(drive\/v3\/|upload\/drive\/v3\/)/.test(u.pathname))throw Error('拒絕非指定 Drive API');
   const res=await this.fetcher(u.toString(),{...options,cache:'no-store',signal:options.signal||AbortSignal.timeout(options.method==='POST'||options.method==='PUT'?120000:30000),headers:{Authorization:'Bearer '+this.token,...options.headers}});
   if(res.status===401){this.disconnect();throw new AuthRequired();}
+  if(allowIncomplete&&res.status===308)return res;
   if(!res.ok){const err=Error('Drive 操作未完成（'+res.status+'）');err.status=res.status;throw err;}
   return raw?res:res.json();
  }
@@ -52,8 +53,38 @@ export class DriveVault{
  async upload(metadata,blob){
   const mime=blob.type||'application/octet-stream';
   if(blob.size>5*1024*1024){
-   const session=await this.request(UPLOAD+'?uploadType=resumable&fields='+encodeURIComponent(FIELDS),{method:'POST',headers:{'Content-Type':'application/json','X-Upload-Content-Type':mime,'X-Upload-Content-Length':String(blob.size)},body:JSON.stringify(metadata)},true);
-   const location=session.headers.get('Location');if(!location)throw Error('Drive 未提供續傳網址');return this.request(location,{method:'PUT',headers:{'Content-Type':mime},body:blob});
+   // Session URLs are capabilities: keep only in memory, never log or persist them.
+   const key=metadata.id;let session=this.sessions.get(key);
+   const size=blob.size,chunkSize=2*1024*1024;
+   let offset=0;
+   const received=res=>{
+    const range=res.headers.get('Range');if(!range)return 0;
+    const m=/^bytes=0-(\d+)$/.exec(range);if(!m||!Number.isSafeInteger(Number(m[1]))||Number(m[1])>=size)throw Error('Drive 續傳進度格式不符');
+    return Number(m[1])+1;
+   };
+   if(session){
+    try{
+     const status=await this.request(session,{method:'PUT',headers:{'Content-Range':'bytes */'+size}},true,true);
+     if(status.ok){this.sessions.delete(key);return status.json();}
+     offset=received(status);
+    }catch(e){if(e.status===404||e.status===410){this.sessions.delete(key);session=null;}else throw e;}
+   }
+   if(!session){
+    const init=await this.request(UPLOAD+'?uploadType=resumable&fields='+encodeURIComponent(FIELDS),{method:'POST',headers:{'Content-Type':'application/json','X-Upload-Content-Type':mime,'X-Upload-Content-Length':String(size)},body:JSON.stringify(metadata)},true);
+    session=init.headers.get('Location');if(!session)throw Error('Drive 未提供續傳網址');this.sessions.set(key,session);
+   }
+   try{
+    while(offset<size){
+     const end=Math.min(size,offset+chunkSize),part=blob.slice(offset,end,mime);
+     const res=await this.request(session,{method:'PUT',headers:{'Content-Type':mime,'Content-Range':'bytes '+offset+'-'+(end-1)+'/'+size},body:part},true,true);
+     if(res.ok){this.sessions.delete(key);return res.json();}
+     const next=received(res);
+     // Never guess offset when Range is unavailable; fail safely instead of looping.
+     if(next<=offset||next>end)throw Error('Drive 尚未確認分段上傳進度，請重試');
+     offset=next;
+    }
+    throw Error('Drive 尚未確認檔案完成');
+   }catch(e){if(e.status===404||e.status===410)this.sessions.delete(key);throw e;}
   }
   const boundary='lili_'+crypto.randomUUID().replaceAll('-','');
   const body=new Blob(['--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n',JSON.stringify(metadata),'\r\n--'+boundary+'\r\nContent-Type: '+mime+'\r\n\r\n',blob,'\r\n--'+boundary+'--\r\n']);

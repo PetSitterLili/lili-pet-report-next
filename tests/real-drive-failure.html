@@ -21,7 +21,7 @@ document.getElementById('go').onclick=async()=>{
  let interrupted=false,putCount=0;
  vaultA=new DriveVault(a,{mode:'test',fetcher:(url,opts)=>{
   if(opts.method==='PUT'&&new URL(url).pathname.startsWith('/upload/drive/v3/')){putCount++;if(!interrupted){interrupted=true;phase('large-put-started');}}
-  return globalThis.fetch(url,opts);
+  return globalThis.fetch(url,opts).then(res=>{if(opts.method==='PUT'||!res.ok)log.textContent+='HTTP '+(opts.method||'GET')+' '+res.status+'\n';return res;});
  }});
  vaultB=new DriveVault(b,{mode:'test'});
  await vaultA.connect(grant.token,grant.expiresIn);await vaultB.connect(grant.token,grant.expiresIn);
@@ -41,7 +41,7 @@ document.getElementById('go').onclick=async()=>{
  phase('await-network-restore');
  await wait(()=>document.body.dataset.resume==='yes');
  phase('retrying');
- const retry=await sa.sync();
+ const retry=await sa.sync();log.textContent+='Retry: '+JSON.stringify(retry.errors.map(e=>({kind:e.kind,message:e.message,conflict:e.conflict})))+'\n';
  assert('real large upload retry succeeded',!retry.errors.length&&(await a.get('visits',visit.id)).syncState==='synced'&&putCount>=2);
  const before=await vaultA.inventory(),graph=resolveHeads(before);
  const head=graph.get('visit:'+visit.id);assert('one nonambiguous cloud head',!!head?.head&&!head.conflict);

@@ -1,0 +1,30 @@
+<!doctype html><meta charset="utf-8"><title>Real choice follow-up</title><button id="go">核對已完成的隔離版本選擇</button><pre id="log"></pre><script src="https://accounts.google.com/gsi/client" async defer></script><script type="module">
+import {openArchive} from '../archive-store.mjs';
+import {DriveVault,requestGoogleToken} from '../drive-vault.mjs';
+import {SyncEngine,resolveHeads} from '../archive-sync.mjs';
+import {summarize} from '../archive-model.mjs';
+import {CLIENT_ID,VAULT_MODE} from '../drive-config.mjs';
+const log=document.getElementById('log'),assert=(t,v)=>{if(!v)throw Error(t);log.textContent+='PASS '+t+'\n'};
+document.getElementById('go').onclick=async()=>{
+ let a,b,v;
+ try{
+ if(VAULT_MODE!=='test'||location.hostname!=='localhost'||location.port!=='8765')throw Error('isolated localhost only');
+ document.getElementById('go').disabled=true;
+ const grant=await requestGoogleToken(CLIENT_ID);
+ const names=(await indexedDB.databases()).map(x=>x.name);
+ const aNames=names.filter(n=>n?.startsWith('RealChoiceA-')),bNames=names.filter(n=>n?.startsWith('RealChoiceB-'));
+ if(aNames.length!==1||bNames.length!==1)throw Error('expected exactly one fixture database pair; do not guess');
+ a=await openArchive(aNames[0]);b=await openArchive(bNames[0]);
+ const f=(await a.list('families'))[0],p=(await a.list('periods'))[0],rows=await b.list('visits'),backups=await b.conflictBackups();
+ const x=rows.find(r=>r.visitLabel==='早'),y=rows.find(r=>r.visitLabel==='晚');
+ if(!f?.name.startsWith('隔離版本選擇虛構家庭 ')||!x||!y||x.familyId!==f.id||y.familyId!==f.id||backups.length!==2)throw Error('fixture identity not verified');
+ v=new DriveVault(a,{mode:'test'});await v.connect(grant.token,grant.expiresIn);const ids=new Set([f.id,p.id,x.id,y.id]),inventory=v.inventory.bind(v);v.inventory=async()=> (await inventory()).filter(file=>ids.has(file.appProperties?.entity));
+ const graph=resolveHeads(await v.inventory());
+ assert('chosen revisions remain the real cloud heads',graph.get('visit:'+x.id).head.appProperties.rev===String(x.revision)&&graph.get('visit:'+y.id).head.appProperties.rev===String(y.revision));
+ const refreshed=await new SyncEngine(a,v).sync();
+ assert('other database receives selected version',!refreshed.errors.length&&(await a.get('visits',x.id)).draft.fields['i-m']==='本機乙'&&(await a.get('visits',y.id)).draft.fields['i-m']==='雲端丙');
+ assert('two backups do not count as extra visits',backups.length===2&&summarize(p,await b.visitsFor(f.id,p.id)).completed===2);
+ log.textContent+='ALL REAL CHOICE RECHECKS PASSED';document.title='PASS';
+ }catch(e){log.textContent+='FAIL '+e.message;document.title='FAIL';}finally{v?.disconnect();a?.close();b?.close();}
+};
+</script>

@@ -1,0 +1,37 @@
+<!-- REAL Drive test: only localhost, test namespace, isolated profile with exactly two synthetic visits. Requires explicit Google consent. Never run on production data. -->
+<!doctype html><meta charset="utf-8"><title>隔離雲端讀回驗收</title><button id="go">開始隔離讀回</button><pre id="log"></pre>
+<script src="https://accounts.google.com/gsi/client" async defer></script><script type="module">
+import {openArchive} from '../archive-store.mjs';
+import {DriveVault,requestGoogleToken,sha256} from '../drive-vault.mjs';
+import {SyncEngine} from '../archive-sync.mjs';
+import {CLIENT_ID,VAULT_MODE} from '../drive-config.mjs';
+import {summarize} from '../archive-model.mjs';
+const log=document.querySelector('#log'),assert=(x,v)=>{if(!v)throw Error(x);log.textContent+='PASS '+x+'\n'};
+document.querySelector('#go').onclick=async()=>{
+ try{
+ if(VAULT_MODE!=='test'||location.hostname!=='localhost')throw Error('not isolated');
+ const grant=await requestGoogleToken(CLIENT_ID);
+ const original=await openArchive();
+ const db=await openArchive('LiliRealRestore-'+crypto.randomUUID());
+ assert('fresh history database empty',(await db.list('visits')).length===0);
+ const vault=new DriveVault(db,{mode:'test'});
+ await vault.connect(grant.token,grant.expiresIn);
+ const inv=await vault.inventory();
+ const engine=new SyncEngine(db,vault),result=await engine.sync();
+ assert('real cloud restore completed',!result.errors.length&&result.pulled>=4);
+ const a=await original.list('visits'),b=await db.list('visits');
+ assert('two independent visits restored',a.length===2&&b.length===2&&new Set(b.map(v=>v.id)).size===2);
+ for(const v of a){
+ const x=b.find(y=>y.id===v.id);
+ assert('matching revision and visit identity '+v.visitLabel,x?.revision===v.revision&&x.date===v.date&&x.familyId===v.familyId&&x.periodId===v.periodId);
+ for(const [k,p] of Object.entries(v.photos))assert('original photo exact '+k,x.photos[k]===p);
+ for(const n of [1,2,3])assert('JPEG SHA256 exact '+v.visitLabel+' '+n,await sha256(v.reports[n])===await sha256(x.reports[n]));
+ }
+ const p=(await db.list('periods'))[0],sum=summarize(p,b);
+ assert('restored summary totals',sum.completed===2&&sum.stoolCount===2&&sum.stoolIncompleteVisits===0);
+ const again=await engine.sync(),after=await vault.inventory();
+ assert('unchanged sync creates no extra files',!again.errors.length&&again.pushed===0&&again.pulled===0&&inv.length===after.length);
+ vault.disconnect();db.close();original.close();log.textContent+='ALL REAL RESTORE CHECKS PASSED';document.title='PASS';
+ }catch(e){log.textContent+='FAIL '+e.message;document.title='FAIL'}
+};
+</script>

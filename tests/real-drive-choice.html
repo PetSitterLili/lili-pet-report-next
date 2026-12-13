@@ -1,0 +1,49 @@
+<!doctype html><meta charset="utf-8"><title>Isolated real Drive conflict choice</title><button id="go">開始真實衝突選擇測試</button><pre id="log"></pre>
+<script src="https://accounts.google.com/gsi/client" async defer></script><script type="module">
+import {openArchive} from '../archive-store.mjs';
+import {DriveVault,requestGoogleToken,sha256} from '../drive-vault.mjs';
+import {SyncEngine,resolveHeads} from '../archive-sync.mjs';
+import {newFamily,newPeriod,newVisit,buildSnapshot,summarize} from '../archive-model.mjs';
+import {CLIENT_ID,VAULT_MODE} from '../drive-config.mjs';
+const log=document.querySelector('#log'),assert=(t,v)=>{if(!v)throw Error(t);log.textContent+='PASS '+t+'\n'};
+const reject=async fn=>{try{await fn();return false;}catch{return true;}};
+document.querySelector('#go').onclick=async()=>{
+ let a,b,va,vb;
+ try{
+ if(VAULT_MODE!=='test'||location.hostname!=='localhost'||location.port!=='8765')throw Error('isolated localhost only');
+ document.querySelector('#go').disabled=true;
+ const grant=await requestGoogleToken(CLIENT_ID);
+ a=await openArchive('RealChoiceA-'+crypto.randomUUID());b=await openArchive('RealChoiceB-'+crypto.randomUUID());
+ va=new DriveVault(a,{mode:'test'});vb=new DriveVault(b,{mode:'test'});await va.connect(grant.token,grant.expiresIn);await vb.connect(grant.token,grant.expiresIn);
+ const f=newFamily('隔離版本選擇虛構家庭 '+crypto.randomUUID().slice(0,8),['虛構毛寶']);await a.saveFamily(f);
+ const p=newPeriod(f.id,'2026-12-14','2026-12-14',2);await a.savePeriod(p);
+ const canvas=document.createElement('canvas');canvas.width=400;canvas.height=600;const ctx=canvas.getContext('2d');ctx.fillStyle='#f4f0f7';ctx.fillRect(0,0,400,600);ctx.fillStyle='#302040';ctx.fillText('SYNTHETIC ONLY',30,50);
+ const jpeg=await new Promise(r=>canvas.toBlob(r,'image/jpeg')),reports={1:jpeg,2:jpeg,3:jpeg},photos={p1:canvas.toDataURL('image/png')};
+ const draft={fields:{'i-h':f.name,'i-m':'原紀錄'},stoolGroups:[{count:'1',valid:true,tags:{}}],health:{medical:[]},followReasons:[]};
+ const start=label=>a.saveVisit(buildSnapshot({visit:newVisit(f.id,p.id,'2026-12-14',label),family:f,period:p,draft,photos,reports,complete:true}));
+ const x=await start('早'),y=await start('晚'),ids=new Set([f.id,p.id,x.id,y.id]);
+ // Scope fixture inventory to the four synthetic entities of this run. All actual API reads/writes remain DriveVault calls and root verification remains enabled.
+ for(const v of [va,vb]){const inventory=v.inventory.bind(v);v.inventory=async()=> (await inventory()).filter(file=>ids.has(file.appProperties?.entity));}
+ const sa=new SyncEngine(a,va),sb=new SyncEngine(b,vb);
+ const initial=await sa.sync();assert('four fixture manifests uploaded to real Drive',!initial.errors.length&&initial.pushed===4);
+ const pull=await sb.sync();assert('second independent database restored',!pull.errors.length&&pull.pulled===4);
+ const edit=async(db,id,note)=>{const prev=await db.get('visits',id);return db.saveVisit(buildSnapshot({visit:prev,family:f,period:p,draft:{...draft,fields:{...draft.fields,'i-m':note}},photos,reports,complete:true}));};
+ await edit(a,x.id,'雲端甲');await edit(b,x.id,'本機乙');await edit(a,y.id,'雲端丙');await edit(b,y.id,'本機丁');
+ const up=await sa.sync();assert('first divergent versions uploaded',!up.errors.length&&up.pushed===2);
+ const conflict=await sb.sync();assert('two conflicts detected against real cloud',conflict.errors.filter(e=>e.conflict).length===2);
+ const first=await sb.inspectConflict('visit',x.id);
+ assert('real comparison retrieves both versions and bytes',first.eligible&&first.local.draft.fields['i-m']==='本機乙'&&first.versions[0].record.draft.fields['i-m']==='雲端甲'&&first.versions[0].record.photos.p1===photos.p1);
+ assert('stale or active selection rejected',await reject(()=>sb.chooseVisit({id:x.id,expectedLocalHash:first.localHash,expectedHead:'0'.repeat(64),choice:'local'}))&&await reject(()=>sb.chooseVisit({id:x.id,expectedLocalHash:first.localHash,expectedHead:first.versions[0].hash,choice:'local',canChoose:()=>false})));
+ const chosen=await sb.chooseVisit({id:x.id,expectedLocalHash:first.localHash,expectedHead:first.versions[0].hash,choice:'local'});
+ const backup=await b.get('conflicts',chosen.backupId);
+ assert('local choice saves two full versions',backup.local.draft.fields['i-m']==='本機乙'&&backup.remote.draft.fields['i-m']==='雲端甲'&&await sha256(backup.remote.reports[1])===await sha256(jpeg));
+ const second=await sb.inspectConflict('visit',y.id),accepted=await sb.chooseVisit({id:y.id,expectedLocalHash:second.localHash,expectedHead:second.versions[0].hash,choice:'remote'});
+ assert('remote choice keeps old local snapshot',accepted.record.draft.fields['i-m']==='雲端丙'&&(await b.get('conflicts',accepted.backupId)).local.draft.fields['i-m']==='本機丁');
+ const selected=await sb.sync();assert('local choice adds exactly one new immutable version',!selected.errors.length&&selected.pushed===1);
+ const graph=resolveHeads(await vb.inventory());assert('old remote head still retained and new head correct',graph.get('visit:'+x.id).graph.has(first.versions[0].hash)&&graph.get('visit:'+x.id).head.appProperties.rev===String(chosen.record.revision));
+ const refresh=await sa.sync();assert('other database receives selected version',!refresh.errors.length&&(await a.get('visits',x.id)).draft.fields['i-m']==='本機乙'&&(await a.get('visits',y.id)).draft.fields['i-m']==='雲端丙');
+ assert('two backups do not count as extra visits',(await b.conflictBackups()).length===2&&summarize(p,await b.visitsFor(f.id,p.id)).completed===2);
+ log.textContent+='ALL REAL CONFLICT CHOICE CHECKS PASSED';document.title='PASS';
+ }catch(e){log.textContent+='FAIL '+e.message;document.title='FAIL';}finally{va?.disconnect();vb?.disconnect();a?.close();b?.close();}
+};
+</script>

@@ -31,3 +31,6 @@
 - Data Access 已儲存唯一非機密範圍 drive.file，機密／受限制範圍皆空白。建立 Web OAuth Client：Lili Care Report Web；授權 JavaScript origins 為 http://localhost:8765 與 https://petsitterlili.github.io，未設定 redirect URI，未啟用 AI 代理選項。
 - 公開 Client ID 已填入 drive-config.mjs（7d1d16b32a46d640df15435e5b831fff90a5be88）；仍為 VAULT_MODE='test'，Service Worker cache 版本已更新（5454b53852a2d1d69480fb3f13b5be2ff503290e）。沒有將 Client Secret 或 token 寫入 GitHub。
 - Box 開啟全新獨立 Chrome profile /workspace/lili-oauth-test-profile-hMbdJB（CDP 9331）、本機 http://localhost:8765/index.html（server PID 記錄 /tmp/lili-oauth-test-http.pid），目前畫面是 Lili Care Report Google 登入彈窗，等待本人登入及同意。尚未取得授權或建立 Drive 測試資料夾，尚未上傳任何真實或虛構照護資料。Box 運行中供使用者完成當前互動；後續測試結束應關閉本機測試伺服器並休眠。原正式站與 CRM 不變。
+
+### 真實授權及讀回結果（2026-12-13）
+使用者已完成隔離 App OAuth。修正 native fetch receiver 後成功連接指定 test root；兩趟虛構照護及六張高清報告已實際保存 Drive，從空白 IndexedDB 讀回及校驗、重複同步未新增檔案全部通過。詳見 2.1-development.md。仍維持 test，未改正式站。後續驗收沿用隔離資料夾，不上傳正式家庭資料。

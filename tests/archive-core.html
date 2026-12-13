@@ -30,6 +30,10 @@ try{
  assert('matching revision sync acknowledgement',await db.markSync(edited.id,edited.revision,'synced',{familyId:f.id,periodId:c.id,visitId:edited.id,revision:edited.revision}));
  assert('previous unsynced visit retained',(await db.queued()).some(q=>q.id===vb.id));
  assert('separate family list',(await db.visitsFor(f2.id)).length===0);
+ const renamed=editFamily(f,{renames:{[pid]:'測試甲再次改名'}});await db.saveFamily(renamed);
+ const historical=await db.saveVisit(buildSnapshot({visit:edited,family:renamed,period:c,draft:{...draft,followReasons:['補記']},reports,complete:true}));
+ assert('historic pet reference survives subsequent rename and edit',historical.draft.health.medical[0].petRefs[0].petId===pid);
+
  db.close();log.textContent+='ALL V8 CORE CHECKS PASSED';document.title='PASS';
 }catch(e){log.textContent+=String(e.stack||e);document.title='FAIL';}
 </script>

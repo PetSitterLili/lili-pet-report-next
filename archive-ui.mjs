@@ -1,5 +1,8 @@
 import {newFamily,editFamily,newPeriod,newVisit,localDate,namesFromText,buildSnapshot,summarize,reportReady,verifyParents} from './archive-model.mjs';
 import {openArchive} from './archive-store.mjs';
+import {DriveVault,requestGoogleToken,AuthRequired} from './drive-vault.mjs';
+import {SyncEngine} from './archive-sync.mjs';
+import {CLIENT_ID} from './drive-config.mjs';
 const E=window.liliEditor,panel=document.getElementById('archive-panel'),completeBtn=document.getElementById('archive-complete'),nextBtn=document.getElementById('archive-next');
 const el=(tag,text='',cls='')=>{const x=document.createElement(tag);x.textContent=text;if(cls)x.className=cls;return x;};
 const button=(text,fn,primary=false)=>{const b=el('button',text,'archive-button'+(primary?' primary':''));b.type='button';b.onclick=()=>run(fn);return b;};
@@ -10,16 +13,51 @@ const cap=t=>el('p',t,'archive-caption');
 let store,selectedFamily='',selectedPeriod='',working=null,dirty=false,busy=false,saveTimer=null,idleTask=null,statusText='',statusDot='🟠',urls=[],selectionToken=0;
 const status=el('div','','archive-status');status.setAttribute('role','status');
 const content=el('div');const pendingInfo=el('div','','archive-caption');
+const cloudPanel=el('div','','archive-card'),cloudStatus=el('div','🟠 雲端尚未連接','archive-status'),cloudActions=el('div','','archive-line');
+cloudStatus.setAttribute('role','status');
+let vault=null,engine=null,cloudTimer=null,lastInteraction=Date.now(),cloudActive=false,authActive=false,needsRefresh=false,cloudRetry=0;
+function cloudLabel(t,dot='🟠'){cloudStatus.textContent=dot+' '+t;}
+function cloudButton(text,handler){const b=el('button',text,'archive-button');b.type='button';b.onclick=handler;return b;}
+const connectButton=cloudButton('連接 Google Drive',connectCloud),retryButton=cloudButton('重新同步',()=>scheduleCloud(0)),disconnectButton=cloudButton('中斷連線',()=>{vault?.disconnect();clearTimeout(cloudTimer);cloudLabel('雲端未連接；本機紀錄保留');refreshPending().catch(displayError);updateCloudButtons();}),refreshButton=cloudButton('更新歷史列表',()=>run(async()=>{needsRefresh=false;await render();updateCloudButtons();}));
+cloudActions.append(connectButton,retryButton,disconnectButton,refreshButton);cloudPanel.append(cloudStatus,cloudActions);
+function updateCloudButtons(){const connected=!!vault?.connected();connectButton.hidden=connected;connectButton.disabled=authActive||!CLIENT_ID;retryButton.hidden=!connected;retryButton.disabled=cloudActive;disconnectButton.hidden=!connected;disconnectButton.disabled=cloudActive;refreshButton.hidden=!needsRefresh;refreshButton.disabled=busy;}
+function continueCloud(){return !!vault?.connected()&&navigator.onLine&&!document.hidden&&!busy&&!E.busy()&&!dirty&&!idleTask&&Date.now()-lastInteraction>=1800;}
+function scheduleCloud(delay=2800){clearTimeout(cloudTimer);if(!vault?.connected())return;cloudTimer=setTimeout(runCloud,delay);}
+async function connectCloud(){
+ if(authActive||!CLIENT_ID)return;authActive=true;updateCloudButtons();cloudLabel('Google 授權中');
+ try{
+   // Must be invoked immediately from the user's button click.
+   const {token,expiresIn}=await requestGoogleToken(CLIENT_ID);await vault.connect(token,expiresIn);cloudRetry=0;cloudLabel('已連接・準備同步');scheduleCloud(100);
+ }catch(e){cloudLabel(e.message||'連線未完成','🔴');}finally{authActive=false;updateCloudButtons();await refreshPending();}
+}
+async function runCloud(){
+ if(cloudActive||!vault?.connected()){if(vault?.token&&!vault.connected()){cloudLabel('授權已到期，請重新連接');updateCloudButtons();}return;}
+ if(!continueCloud()){if(navigator.onLine&&!document.hidden)scheduleCloud(3000);else cloudLabel('等待網路或重新開啟');return;}
+ cloudActive=true;updateCloudButtons();cloudLabel('正在同步・仍可繼續照護');
+ try{
+   const result=await engine.sync({shouldContinue:continueCloud,canImport:(kind,id)=>{const c=E.context();return !c||id!==({family:c.familyId,period:c.periodId,visit:c.id}[kind]);}});
+   if(result.pulled){needsRefresh=true;if(!busy&&!dirty&&!panel.contains(document.activeElement)){await render();needsRefresh=false;}}
+   if(result.errors.length){const conflicts=result.errors.filter(e=>e.conflict).length;cloudRetry=Math.min(cloudRetry+1,5);cloudLabel((conflicts?conflicts+' 筆版本需確認；':'')+result.errors[0].message,'🔴');scheduleCloud(Math.min(120000,15000*2**cloudRetry));}
+   else if(result.paused){cloudLabel('操作中・等待下一次同步');scheduleCloud(3000);}
+   else{cloudRetry=0;const q=await store.queued();cloudLabel(q.length?'資料已備份；仍有 '+q.length+' 筆待處理':'雲端同步完成',q.length?'🟠':'🟢');scheduleCloud(60000);}
+ }catch(e){cloudLabel(e instanceof AuthRequired?'Google 授權已到期，請重新連接':(e.message||'同步未完成')+'；本機資料保留','🔴');if(vault.connected())scheduleCloud(30000);}
+ finally{cloudActive=false;updateCloudButtons();await refreshPending().catch(displayError);}
+}
+window.addEventListener('online',()=>scheduleCloud(1000));
+window.addEventListener('offline',()=>{clearTimeout(cloudTimer);if(vault?.connected())cloudLabel('離線・等待同步');});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleCloud(1000);});
+document.addEventListener('input',()=>{lastInteraction=Date.now();scheduleCloud();},{passive:true});
+document.addEventListener('pointerdown',()=>{lastInteraction=Date.now();scheduleCloud();},{passive:true});
 function setStatus(text,dot='🟠'){statusText=text;statusDot=dot;status.textContent=dot+' '+text;}
-function updateButtons(){completeBtn.disabled=!store||busy||!E.context();nextBtn.disabled=!store||busy;panel.querySelectorAll('button').forEach(b=>b.disabled=busy);}
+function updateButtons(){completeBtn.disabled=!store||busy||!E.context();nextBtn.disabled=!store||busy;content.querySelectorAll('button').forEach(b=>b.disabled=busy);updateCloudButtons();}
 function displayError(e){setStatus('未完成：'+(e?.message||e)+'；現有本機資料保留','🔴');}
 function nameLocks(){const c=E.context();document.getElementById('i-h').readOnly=!!c;document.getElementById('i-pets').readOnly=!!c;}
 function activeNames(f){return f.pets.filter(p=>p.active).map(p=>p.name);}
 function contextFor(v){return {id:v.id,familyId:v.familyId,periodId:v.periodId,date:v.date,visitLabel:v.visitLabel};}
 function emptyDraft(f=null,v=null){return {schema:75,fields:{'i-h':f?.name||'','i-pets':f?activeNames(f).join('、'):'','i-s':'ㄌㄌ'},tags:[],choices:[],stoolGroups:[{count:'',tags:{}}],health:{observations:[],medical:[],body:[],manualFollow:false},petAssignments:{},legacyHealth:{},followReasons:[],archiveContext:v?contextFor(v):null};}
 async function unassignedHasData(){const d=E.capture();return Object.entries(d.fields).some(([k,v])=>k!=='i-s'&&String(v).trim())||d.tags.length||d.choices.length||d.stoolGroups.some(g=>g.count!==''||g.location||Object.keys(g.tags).length)||d.health.manualFollow||Object.keys(d.legacyHealth).length||Object.keys(await E.photos()).length>0;}
-async function refreshPending(){const q=await store.queued();pendingInfo.textContent=q.length?'本機保留 '+q.length+' 筆待雲端處理紀錄（目前尚未連接 Drive）':'目前沒有待處理紀錄；Drive 尚未連接。';}
-function schedule(){dirty=true;setStatus('照護內容已變更・本機暫存中');clearTimeout(saveTimer);if(E.context())saveTimer=setTimeout(()=>{if(busy||E.busy()){schedule();return;}idleTask=saveCurrent(false,false).catch(displayError).finally(()=>idleTask=null);},1800);}
+async function refreshPending(){const q=await store.queued();pendingInfo.textContent=q.length?'本機保留 '+q.length+' 筆待雲端處理紀錄':'目前沒有待處理紀錄';if(!vault?.connected())pendingInfo.textContent+='；Drive 尚未連接。';}
+function schedule(){lastInteraction=Date.now();scheduleCloud();dirty=true;setStatus('照護內容已變更・本機暫存中');clearTimeout(saveTimer);if(E.context())saveTimer=setTimeout(()=>{if(busy||E.busy()){schedule();return;}idleTask=saveCurrent(false,false).catch(displayError).finally(()=>idleTask=null);},1800);}
 function cleanComparable(value){
  if(Array.isArray(value))return value.map(cleanComparable);
  if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).filter(k=>!['petRefs','otherPetRefs','vomitPetRefs','notePetRefs'].includes(k)).sort().map(k=>[k,cleanComparable(value[k])]));
@@ -48,14 +86,14 @@ async function saveCurrent(complete=false,force=false){
  const saved=await store.saveVisit(buildSnapshot({visit,family:f,period:p,draft:snapshotDraft,photos,reports,complete}));
  working=saved;dirty=E.revision()!==startRev;
  if(dirty)schedule();else setStatus(saved.renderState==='pending-render'?'已本機歸檔・高清圖待補產生':saved.status==='completed'?'本機已歸檔・等待雲端連線':'本機草稿已保存・等待雲端連線');
- await refreshPending();return saved;
+ await refreshPending();scheduleCloud();return saved;
 }
 async function run(fn){
  if(busy||E.busy())return;
  busy=true;clearTimeout(saveTimer);updateButtons();
  try{if(idleTask)await idleTask;E.freeze(true);await fn();}
  catch(e){displayError(e);}
- finally{E.freeze(false);busy=false;nameLocks();updateButtons();if(dirty&&E.context())schedule();}
+ finally{E.freeze(false);busy=false;nameLocks();updateButtons();if(dirty&&E.context())schedule();scheduleCloud();}
 }
 async function preserveBeforeSwitch(){
  if(E.context()){await saveCurrent(false,true);return;}
@@ -170,7 +208,7 @@ async function init(){
    const acquired=await new Promise(resolve=>{navigator.locks.request('lili-report-v8-working-editor',{mode:'exclusive',ifAvailable:true},lock=>{resolve(!!lock);if(lock)return new Promise(()=>{});}).catch(()=>resolve(false));});
    if(!acquired){E.freeze(true);throw Error('另一個日誌視窗正在使用工作區，請關閉另一個視窗後重新開啟');}
  }
- store=await openArchive();panel.replaceChildren(el('div','家庭與照護歷程','editor-title'),status,pendingInfo,content);
+ store=await openArchive();vault=new DriveVault(store);engine=new SyncEngine(store,vault);panel.replaceChildren(el('div','家庭與照護歷程','editor-title'),status,cloudPanel,pendingInfo,content);if(!CLIENT_ID)cloudLabel('尚未設定日誌專用 Google OAuth；本機可正常使用');updateCloudButtons();
  const ctx=E.context();if(ctx){working=await store.get('visits',ctx.id);if(!working||working.familyId!==ctx.familyId||working.periodId!==ctx.periodId)throw Error('目前暫存的歸檔識別碼無法確認，請保留畫面');selectedFamily=ctx.familyId;selectedPeriod=ctx.periodId;dirty=!sameSnapshot(E.capture(),await E.photos(),working);if(!dirty)E.restoreReports(working.reports);}
  E.onEdit(schedule);window.liliArchive={next:()=>run(next),store};
  completeBtn.onclick=()=>run(finish);nextBtn.onclick=()=>run(next);nameLocks();await render();updateButtons();setStatus(ctx?'已恢復目前照護工作區':'本機資料庫已就緒・Drive 尚未連接');

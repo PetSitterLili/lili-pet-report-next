@@ -12,7 +12,7 @@ export const jsonBlob=v=>new Blob([JSON.stringify(canonical(v))],{type:'applicat
 export class CloudConflict extends Error{constructor(message){super(message);this.name='CloudConflict';}}
 export class AuthRequired extends Error{constructor(message='Google 授權已到期，請重新連接；本機資料保留'){super(message);this.name='AuthRequired';}}
 export class DriveVault{
- constructor(store,{fetcher=fetch,account=ACCOUNT}={}){this.store=store;this.fetcher=fetcher;this.account=account;this.token=null;this.expires=0;this.root=null;}
+ constructor(store,{fetcher=fetch,account=ACCOUNT,mode='production'}={}){if(!['production','test'].includes(mode))throw Error('無效日誌環境');this.store=store;this.fetcher=fetcher;this.account=account;this.mode=mode;this.app=mode==='test'?APP+'-test':APP;this.rootName=mode==='test'?ROOT_NAME+'_隔離測試':ROOT_NAME;this.bindingKey=mode==='test'?'drive-root-test':'drive-root';this.token=null;this.expires=0;this.root=null;}
  connected(){return !!this.token&&Date.now()<this.expires-10000&&!!this.root;}
  disconnect(){this.token=null;this.expires=0;this.root=null;}
  async request(url,options={},raw=false){
@@ -31,23 +31,23 @@ export class DriveVault{
   try{
    const info=await this.request(BASE+'/about?fields=user(emailAddress)');
    if(info.user?.emailAddress?.toLowerCase()!==this.account.toLowerCase())throw Error('請使用ㄌㄌ保姆指定 Google 帳號');
-   const roots=await this.list("trashed = false and mimeType = '"+FOLDER+"' and "+prop('liliApp',APP)+' and '+prop('role','root'));
+   const roots=await this.list("trashed = false and mimeType = '"+FOLDER+"' and "+prop('liliApp',this.app)+' and '+prop('role','root'));
    if(roots.length>1)throw new CloudConflict('找到多個日誌根資料夾，停止同步，請先確認');
-   const bound=await this.store.cloudGet('drive-root');
+   const bound=await this.store.cloudGet(this.bindingKey);
    if(bound?.rootId&&(!roots.length||roots[0].id!==bound.rootId))throw new CloudConflict('原日誌資料夾不存在或已變更，請先確認，不會建立另一個根資料夾');
-   if(roots.length===1){this.root=safe(roots[0].id);await this.verifyRoot();await this.store.cloudPut('drive-root',{rootId:this.root,account:this.account});return;}
-   const id=await this.reserve('root-'+APP);const metadata={id,name:ROOT_NAME,mimeType:FOLDER,appProperties:{liliApp:APP,role:'root'}};
+   if(roots.length===1){this.root=safe(roots[0].id);await this.verifyRoot();await this.store.cloudPut(this.bindingKey,{rootId:this.root,account:this.account});return;}
+   const id=await this.reserve('root-'+this.app);const metadata={id,name:this.rootName,mimeType:FOLDER,appProperties:{liliApp:this.app,role:'root'}};
    try{await this.request(BASE+'/files?fields='+encodeURIComponent(FIELDS),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(metadata)});}catch(e){if(e.status!==409)throw e;}
-   const root=await this.metadata(id);if(root.trashed||root.mimeType!==FOLDER||root.appProperties?.liliApp!==APP||root.appProperties?.role!=='root')throw new CloudConflict('日誌根資料夾驗證失敗');
-   const check=await this.list("trashed = false and mimeType = '"+FOLDER+"' and "+prop('liliApp',APP)+' and '+prop('role','root'));
+   const root=await this.metadata(id);if(root.trashed||root.mimeType!==FOLDER||root.appProperties?.liliApp!==this.app||root.appProperties?.role!=='root')throw new CloudConflict('日誌根資料夾驗證失敗');
+   const check=await this.list("trashed = false and mimeType = '"+FOLDER+"' and "+prop('liliApp',this.app)+' and '+prop('role','root'));
    if(check.length>1||check.length===1&&check[0].id!==id)throw new CloudConflict('發現不同日誌根資料夾，停止同步');
-   this.root=id;await this.store.cloudPut('drive-root',{rootId:id,account:this.account});
+   this.root=id;await this.store.cloudPut(this.bindingKey,{rootId:id,account:this.account});
   }catch(e){this.disconnect();throw e;}
  }
- async verifyRoot(){if(!this.connected())throw new AuthRequired();const m=await this.metadata(this.root);if(m.trashed||m.mimeType!==FOLDER||m.appProperties?.liliApp!==APP||m.appProperties?.role!=='root')throw new CloudConflict('專屬日誌資料夾已變更，停止同步');}
- validateFile(file,key,hash,role){const p=file.appProperties||{};if(file.trashed||!file.parents?.includes(this.root)||p.liliApp!==APP||p.key!==key||p.hash!==hash||p.role!==role)throw new CloudConflict('雲端檔案識別或歸檔位置不符');return file;}
- async inventory(){await this.verifyRoot();return this.list("'"+safe(this.root)+"' in parents and trashed = false and "+prop('liliApp',APP));}
- async find(key){if(!this.connected())throw new AuthRequired();return this.list("'"+safe(this.root)+"' in parents and trashed = false and "+prop('liliApp',APP)+' and '+prop('key',key));}
+ async verifyRoot(){if(!this.connected())throw new AuthRequired();const m=await this.metadata(this.root);if(m.trashed||m.mimeType!==FOLDER||m.appProperties?.liliApp!==this.app||m.appProperties?.role!=='root')throw new CloudConflict('專屬日誌資料夾已變更，停止同步');}
+ validateFile(file,key,hash,role){const p=file.appProperties||{};if(file.trashed||!file.parents?.includes(this.root)||p.liliApp!==this.app||p.key!==key||p.hash!==hash||p.role!==role)throw new CloudConflict('雲端檔案識別或歸檔位置不符');return file;}
+ async inventory(){await this.verifyRoot();return this.list("'"+safe(this.root)+"' in parents and trashed = false and "+prop('liliApp',this.app));}
+ async find(key){if(!this.connected())throw new AuthRequired();return this.list("'"+safe(this.root)+"' in parents and trashed = false and "+prop('liliApp',this.app)+' and '+prop('key',key));}
  async read(file,key,hash,role){this.validateFile(file,key,hash,role);const meta=await this.metadata(file.id);this.validateFile(meta,key,hash,role);const response=await this.request(BASE+'/files/'+safe(meta.id)+'?alt=media',{},true);const blob=await response.blob();if(await sha256(blob)!==hash)throw new CloudConflict('雲端檔案內容校驗失敗，拒絕載入');return blob;}
  async upload(metadata,blob){
   const mime=blob.type||'application/octet-stream';
@@ -64,7 +64,7 @@ export class DriveVault{
   await this.verifyRoot();
   const files=await this.find(key);
   if(files.length){for(const file of files)await this.read(file,key,hash,role);return files[0];}
-  const id=await this.reserve(this.root+'-'+key),metadata={id,name,mimeType:blob.type||'application/octet-stream',parents:[this.root],appProperties:{...properties,liliApp:APP,key,hash,role}};
+  const id=await this.reserve(this.root+'-'+key),metadata={id,name,mimeType:blob.type||'application/octet-stream',parents:[this.root],appProperties:{...properties,liliApp:this.app,key,hash,role}};
   try{await this.upload(metadata,blob);}catch(e){if(e.status!==409)throw e;}
   const meta=await this.metadata(id);await this.read(meta,key,hash,role);return meta;
  }

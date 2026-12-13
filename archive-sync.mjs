@@ -70,10 +70,10 @@ export class SyncEngine{
   try{
    check(shouldContinue);let graph=resolveHeads(await vault.inventory());
    for(const kind of ['family','period','visit']){
-    const local=await store.list(tables[kind]),byId=new Map(local.map(v=>[v.id,v]));
+    const local=kind==='visit'?await store.visitIndex():await store.list(tables[kind]),byId=new Map(local.map(v=>[v.id,v]));
     const ids=new Set([...byId.keys(),...[...graph.keys()].filter(k=>k.startsWith(kind+':')).map(k=>k.slice(kind.length+1))]);
     for(const id of ids){
-     check(shouldContinue);const key=kind+':'+id;const row=byId.get(id);const remote=graph.get(key);let head=remote?.head;const cp=await store.cloudGet('head:'+key);
+     check(shouldContinue);const key=kind+':'+id;let row=byId.get(id);const remote=graph.get(key);let head=remote?.head;const cp=await store.cloudGet('head:'+key);
      try{
       if(remote?.conflict)conflict('發現不同雲端版本，已保留兩份，需人工確認');
       if(!row&&!head)continue;
@@ -84,13 +84,14 @@ export class SyncEngine{
       if(kind==='period'&&blocked.has('family:'+parentRecord.familyId)||kind==='visit'&&(blocked.has('family:'+parentRecord.familyId)||blocked.has('period:'+parentRecord.periodId)))conflict('家庭或週期版本待確認，暫停這筆同步');
       if(row&&cp&&head?.appProperties.hash===cp.hash&&row.revision===cp.localRevision){
        // Retry interrupted acknowledgements without writing another cloud file.
-       if(kind==='visit'&&row.syncState!=='synced')await checkpoint(kind,row,head);
+       if(kind==='visit'&&!['synced','pending-render'].includes(row.syncState)){const full=await store.get('visits',id);if(full?.revision===row.revision)await checkpoint(kind,full,head);}
        continue;
       }
       if(!row){
        const restored=await unpack(vault,body,shouldContinue);check(shouldContinue);if(!canImport(kind,id))conflict('目前正在編輯此趟，保留本機工作區');
        await store.acceptCloud(kind,restored,null,{hash:head.appProperties.hash,payloadHash:head.appProperties.payloadHash,remoteRevision:Number(head.appProperties.rev)});result.pulled++;continue;
       }
+      if(kind==='visit'){const full=await store.get('visits',id);if(!full||full.revision!==row.revision)throw new Paused('本機趟次已變更');row=full;}
       const pack=await packageRecord(kind,row);
       if(head&&head.appProperties.payloadHash===pack.payloadHash){if(!body)await readHead(vault,head);await checkpoint(kind,row,head);continue;}
       if(head&&(!cp||cp.hash!==head.appProperties.hash)){

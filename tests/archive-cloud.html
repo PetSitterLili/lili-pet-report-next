@@ -1,0 +1,76 @@
+<!doctype html><meta charset="utf-8"><title>V8 cloud fixture tests</title><pre id="log"></pre><script type="module">
+import {newFamily,editFamily,newPeriod,newVisit,buildSnapshot,summarize} from '../archive-model.mjs';
+import {openArchive} from '../archive-store.mjs';
+import {DriveVault,sha256,jsonBlob,CloudConflict} from '../drive-vault.mjs';
+import {SyncEngine,resolveHeads} from '../archive-sync.mjs';
+const log=document.querySelector('#log');const assert=(label,ok)=>{if(!ok)throw Error('FAIL '+label);log.textContent+='PASS '+label+'\n';};
+const reject=async(fn)=>{try{await fn();return false;}catch{return true;}};
+class FakeVault{
+ constructor(){this.files=new Map();this.puts=0;this.failAfter=null;this.pauseAfter=null;}
+ async inventory(){return [...this.files.values()].map(x=>x.meta);}
+ async find(key){return (await this.inventory()).filter(f=>f.appProperties.key===key);}
+ async put({key,hash,role,name,blob,properties={}}){
+  if(await sha256(blob)!==hash)throw Error('bad fixture hash');
+  if(this.files.has(key)){const f=this.files.get(key);await this.read(f.meta,key,hash,role);return f.meta;}
+  const meta={id:'file-'+key,parents:['root-fixture'],appProperties:{...properties,key,hash,role},name};
+  this.files.set(key,{meta,blob});this.puts++;
+  if(this.pauseAfter===role){this.pauseAfter=null;this.paused=true;}
+  if(this.failAfter===role){this.failAfter=null;throw Error('fixture: network response lost after file created');}return meta;
+ }
+ async read(file,key,hash,role){const f=this.files.get(key);if(!f||f.meta.id!==file.id||f.meta.appProperties.role!==role||await sha256(f.blob)!==hash)throw new CloudConflict('fixture integrity check failed');return f.blob;}
+}
+try{
+ const a=await openArchive('CloudTestA-'+crypto.randomUUID()),b=await openArchive('CloudTestB-'+crypto.randomUUID());
+ const v=new FakeVault(),sa=new SyncEngine(a,v),sb=new SyncEngine(b,v);
+ let family=newFamily('虛構家庭',['測試甲']),other=newFamily('虛構家庭',['測試乙']);await a.saveFamily(family);await a.saveFamily(other);
+ const p=newPeriod(family.id,'2026-12-14','2026-12-18',5),p2=newPeriod(other.id,'2026-12-14','2026-12-18');await a.savePeriod(p);await a.savePeriod(p2);
+ const draft={fields:{'i-m':'測試'},stoolGroups:[{count:'0',valid:true,tags:{}}],health:{medical:[{key:'feed',label:'已餵藥',pets:['測試甲']}]},followReasons:['測試旗標']};
+ const jpeg=new Blob(['synthetic jpeg fixture'],{type:'image/jpeg'}),reports={1:jpeg,2:jpeg,3:jpeg},photos={p1:'data:image/png;base64,AAAA'};
+ let visit=await a.saveVisit(buildSnapshot({visit:newVisit(family.id,p.id,'2026-12-14','早'),family,period:p,draft,photos,reports,complete:true}));
+ let pending=await a.saveVisit(buildSnapshot({visit:newVisit(family.id,p.id,'2026-12-14','晚'),family,period:p,draft:{...draft,stoolGroups:[{count:'',valid:false,tags:{}}]},complete:true}));
+ v.failAfter='manifest';const first=await sa.sync();assert('lost response keeps local archive',first.errors.length>0&&(await a.get('visits',visit.id)).photos.p1===photos.p1);
+ const next=await sa.sync();assert('retry resumes without duplicate manifests',!next.errors.length&&[...v.files.values()].filter(x=>x.meta.appProperties.role==='manifest').length===6);
+ assert('only complete reports marked synced',(await a.get('visits',visit.id)).syncState==='synced'&&(await a.get('visits',pending.id)).syncState==='pending-render');
+ const count=v.puts;await sa.sync();assert('unchanged sync adds no files',v.puts===count);
+ const pulled=await sb.sync();assert('new device imports families periods visits',pulled.pulled===6&&!pulled.errors.length);
+ const restored=await b.get('visits',visit.id);assert('cloud restore bytes and identity',restored.photos.p1===photos.p1&&await restored.reports[1].text()===await jpeg.text()&&restored.draft.health.medical[0].petRefs[0].petId===family.pets[0].id);
+ assert('separate family untouched',(await b.visitsFor(other.id)).length===0);
+ const sum=summarize(p,await b.visitsFor(family.id,p.id));assert('remote totals distinguish zero and missing',sum.completed===2&&sum.stoolCount===0&&sum.stoolIncompleteVisits===1);
+ const oldVisit=visit;visit=await a.saveVisit(buildSnapshot({visit,family,period:p,draft:{...draft,followReasons:['新版']},photos,reports,complete:true}));
+ v.pauseAfter='report-jpeg'; // unchanged assets will not trigger; explicitly pause before the next sync.
+ const paused=await sa.sync({shouldContinue:()=>false});assert('editing pause makes no cloud writes',paused.paused&&v.puts===count);
+ const newer=await sa.sync();assert('new version appends without deleting previous',!newer.errors.length&&v.puts===count+1);
+ const active=await sb.sync({canImport:(kind,id)=>id!==visit.id});assert('active working record not replaced',active.errors.some(e=>e.id===visit.id)&&(await b.get('visits',visit.id)).revision===oldVisit.revision);
+ const updated=await sb.sync();assert('inactive record receives newer version',!updated.errors.length&&(await b.get('visits',visit.id)).revision===visit.revision);
+ const localB=await b.get('visits',visit.id);await b.saveVisit(buildSnapshot({visit:localB,family,period:p,draft:{...draft,followReasons:['裝置 B']},photos,reports,complete:true}));
+ visit=await a.saveVisit(buildSnapshot({visit,family,period:p,draft:{...draft,followReasons:['裝置 A']},photos,reports,complete:true}));await sa.sync();
+ const collision=await sb.sync();assert('divergent edits conflict; neither overwritten',collision.errors.some(e=>e.conflict&&e.id===visit.id)&&(await b.get('visits',visit.id)).draft.followReasons[0]==='裝置 B'&&(await a.get('visits',visit.id)).draft.followReasons[0]==='裝置 A');
+ // A second cloud sibling is preserved as an explicit graph conflict.
+ const head=resolveHeads(await v.inventory()).get('visit:'+visit.id).head,body=JSON.parse(await (await v.read(head,head.appProperties.key,head.appProperties.hash,'manifest')).text());
+ body.payload.record.draft.followReasons=['並行雲端版本'];body.payloadHash=await sha256(jsonBlob(body.payload));const forkBlob=jsonBlob(body),forkHash=await sha256(forkBlob);
+ await v.put({key:forkHash,hash:forkHash,role:'manifest',name:'fork.json',blob:forkBlob,properties:{kind:'visit',entity:visit.id,rev:String(body.revision),parent:body.parent,payloadHash:body.payloadHash}});
+ assert('parallel immutable siblings detected',resolveHeads(await v.inventory()).get('visit:'+visit.id).conflict);
+ const c=await openArchive('CloudTestC-'+crypto.randomUUID());const sc=new SyncEngine(c,v);const branch=await sc.sync();assert('new device refuses ambiguous cloud head',branch.errors.some(e=>e.id===visit.id)&&!(await c.get('visits',visit.id)));
+ const m=[...v.files.values()].find(x=>x.meta.appProperties.role==='manifest'&&x.meta.appProperties.entity===pending.id);v.files.delete(m.meta.appProperties.key);
+ const missing=await sa.sync();assert('missing remote head never recreates or deletes local',missing.errors.some(e=>e.id===pending.id)&&!!await a.get('visits',pending.id));
+ // Exercise DriveVault HTTP restrictions and pre-generated IDs with fake HTTP only.
+ const http=await openArchive('CloudHttp-'+crypto.randomUUID());let calls=[],files=new Map(),uploads=0,lost=true,stale=false,counter=0;
+ const root={id:'root-fixture',name:'fixture',mimeType:'application/vnd.google-apps.folder',parents:[],trashed:false,appProperties:{liliApp:'lili-report-v8',role:'root'}};files.set(root.id,{meta:root});
+ const json=(x,status=200)=>new Response(JSON.stringify(x),{status,headers:{'Content-Type':'application/json'}});
+ const fakeFetch=async(url,o)=>{const u=new URL(url);calls.push([u.pathname,o.method||'GET']);const path=u.pathname;
+  if(path.endsWith('/about'))return json({user:{emailAddress:'fixture@example.test'}});
+  if(path.endsWith('/generateIds'))return json({ids:['reserved-'+(++counter)]});
+  if(path==='/drive/v3/files'){const q=u.searchParams.get('q')||'';if(q.includes("value='root'"))return json({files:[root]});const key=q.match(/key='key' and value='([^']+)'/)?.[1];if(stale&&key){stale=false;return json({files:[]});}return json({files:[...files.values()].filter(f=>f.meta.parents?.includes(root.id)&&(!key||f.meta.appProperties.key===key)).map(f=>f.meta)});}
+  if(path==='/upload/drive/v3/files'){uploads++;const body=await o.body.text(),match=body.match(/application\/json; charset=UTF-8\r\n\r\n([^\r]+)\r\n/),meta=JSON.parse(match[1]);if(files.has(meta.id))return json({},409);
+    const data=body.split('\r\n\r\n')[2].split('\r\n--lili_')[0];files.set(meta.id,{meta,blob:new Blob([data],{type:'text/plain'})});if(lost){lost=false;return json({},503);}return json(meta);}
+  const id=path.split('/').at(-1),f=files.get(id);if(!f)return json({},404);return u.searchParams.get('alt')==='media'?new Response(f.blob):json(f.meta);
+ };
+ const wrong=new DriveVault(http,{fetcher:fakeFetch,account:'not-fixture@example.test'});assert('wrong account rejected before listing',await reject(()=>wrong.connect('fake-token',3600))&&calls.length===1&&!wrong.token);
+ const drive=new DriveVault(http,{fetcher:fakeFetch,account:'fixture@example.test'});await drive.connect('fake-token',3600);const blob=new Blob(['fixture data'],{type:'text/plain'}),hash=await sha256(blob),obj={key:hash,hash,role:'original-photo',name:'fixture.dataurl',blob};
+ assert('lost HTTP response simulated',await reject(()=>drive.put(obj)));stale=true;const f=await drive.put(obj);
+ assert('reserved file ID retry handles 409 without duplicates',f.id==='reserved-1'&&uploads===2&&files.size===2);
+ assert('verified scope root and no destructive HTTP operations',calls.every(([,m])=>['GET','POST','PUT'].includes(m))&&drive.root===root.id);
+ await http.cloudPut('drive-root',{rootId:'different-root',account:'fixture@example.test'});assert('changed bound root rejected',await reject(()=>drive.connect('fake-token',3600)));
+ for(const db of [a,b,c,http])db.close();log.textContent+='ALL V8 CLOUD FIXTURE CHECKS PASSED';document.title='PASS';
+}catch(e){log.textContent+=String(e.stack||e);document.title='FAIL';}
+</script>

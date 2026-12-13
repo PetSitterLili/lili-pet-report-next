@@ -1,10 +1,10 @@
-import {assertId,assertRevision,verifyParents,reportReady} from './archive-model.mjs';
+import {assertId,assertRevision,verifyParents,reportReady,validDate} from './archive-model.mjs';
 // Separate from V7 draft DB; never clears or deletes other databases or families.
 export const ARCHIVE_DB='LiliReportHistory_V8';
-const STORES=['families','periods','visits','queue'];
+const STORES=['families','periods','visits','queue','cloud'];
 const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});
 export function openArchive(name=ARCHIVE_DB){
- return new Promise((ok,no)=>{const r=indexedDB.open(name,1);r.onupgradeneeded=()=>{for(const key of STORES)r.result.createObjectStore(key,{keyPath:'id'});};r.onsuccess=()=>{const db=r.result;db.onversionchange=()=>db.close();ok(new ArchiveStore(db));};r.onerror=()=>no(r.error);r.onblocked=()=>no(Error('歷史資料庫暫時被其他頁面使用'));});
+ return new Promise((ok,no)=>{const r=indexedDB.open(name,2);r.onupgradeneeded=()=>{for(const key of STORES)if(!r.result.objectStoreNames.contains(key))r.result.createObjectStore(key,{keyPath:'id'});};r.onsuccess=()=>{const db=r.result;db.onversionchange=()=>db.close();ok(new ArchiveStore(db));};r.onerror=()=>no(r.error);r.onblocked=()=>no(Error('歷史資料庫暫時被其他頁面使用'));});
 }
 export class ArchiveStore{
  constructor(db){this.db=db;}
@@ -41,6 +41,24 @@ export class ArchiveStore{
    if(remote&&(remote.familyId!==v.familyId||remote.periodId!==v.periodId||remote.visitId!==v.id||remote.revision!==revision))throw Error('雲端回傳歸檔識別碼不一致');
    if(state==='synced'&&!remote)throw Error('尚無經驗證的雲端回傳識別碼');
    await req(s.visits.put({...v,syncState:state}));await req(s.queue.put({...q,state,remote:remote||q.remote,attempts:q.attempts+(state==='syncing'?1:0)}));return true;
+  });
+ }
+ cloudGet(id){return this.get('cloud',id);}
+ cloudPut(id,value){return this.tx(['cloud'],'readwrite',s=>req(s.cloud.put({id,...value})));}
+ async acceptCloud(kind,record,expectedRevision,head){
+  const table={family:'families',period:'periods',visit:'visits'}[kind];if(!table)throw Error('無效雲端資料類型');
+  const prefix={family:'f',period:'c',visit:'v'}[kind];assertId(record.id,prefix);
+  return this.tx(['families','periods','visits','queue','cloud'],'readwrite',async s=>{
+   const old=await req(s[table].get(record.id));if((old?.revision??null)!==expectedRevision)throw Error('本機已有新版本，保留原紀錄');
+   if(kind==='family'){if(!record.name||!Array.isArray(record.pets))throw Error('家庭資料格式錯誤');}
+   if(kind==='period'){const f=await req(s.families.get(record.familyId));if(!f||old&&old.familyId!==record.familyId)throw Error('週期家庭不符');validDate(record.start);validDate(record.end);if(record.end<record.start)throw Error('週期日期錯誤');const visits=await req(s.visits.getAll());if(visits.some(v=>v.periodId===record.id&&(v.date<record.start||v.date>record.end)))throw Error('本機趟次超出雲端週期');}
+   if(kind==='visit'){
+    const [f,p]=await Promise.all([req(s.families.get(record.familyId)),req(s.periods.get(record.periodId))]);if(!f||!p)throw Error('雲端趟次父層未同步');
+    verifyParents(record,f,p);if(old&&(old.familyId!==record.familyId||old.periodId!==record.periodId||old.status==='completed'&&record.status!=='completed'))throw Error('雲端趟次歸檔位置或狀態不符');
+    const state=record.status==='completed'&&!reportReady(record.reports)?'pending-render':'synced';
+    record={...record,syncState:state};await req(s.queue.put({id:record.id,familyId:record.familyId,periodId:record.periodId,revision:record.revision,state,attempts:0,remote:{familyId:record.familyId,periodId:record.periodId,visitId:record.id,revision:record.revision},updatedAt:record.updatedAt}));
+   }
+   await req(s[table].put(record));await req(s.cloud.put({id:'head:'+kind+':'+record.id,...head,localRevision:record.revision}));return record;
   });
  }
  close(){this.db.close();}

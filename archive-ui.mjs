@@ -24,7 +24,9 @@ function updateCloudButtons(){const connected=!!vault?.connected();connectButton
 function continueCloud(){return !!vault?.connected()&&navigator.onLine&&!document.hidden&&!busy&&!E.busy()&&(!dirty||!E.context())&&!idleTask&&Date.now()-lastInteraction>=1800;}
 function scheduleCloud(delay=2800){clearTimeout(cloudTimer);if(!vault?.connected())return;cloudTimer=setTimeout(runCloud,delay);}
 async function connectCloud(){
- if(authActive||!CLIENT_ID)return;authActive=true;updateCloudButtons();cloudLabel('Google 授權中');
+ if(authActive||!CLIENT_ID)return;
+ if(VAULT_MODE==='test'&&!['localhost','127.0.0.1'].includes(location.hostname)){cloudLabel('隔離測試只允許在本機測試瀏覽器連線','🔴');return;}
+ authActive=true;updateCloudButtons();cloudLabel('Google 授權中');
  try{
    // Must be invoked immediately from the user's button click.
    const {token,expiresIn}=await requestGoogleToken(CLIENT_ID);await vault.connect(token,expiresIn);cloudRetry=0;cloudLabel((VAULT_MODE==='test'?'隔離測試環境・':'')+'已連接・準備同步');scheduleCloud(100);

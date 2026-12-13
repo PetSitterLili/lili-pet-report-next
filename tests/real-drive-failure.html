@@ -1,0 +1,63 @@
+<!doctype html><meta charset="utf-8"><title>Isolated real Drive failure acceptance</title>
+<button id="go">開始隔離雲端異常驗收</button><pre id="log"></pre>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script type="module">
+import {openArchive} from '../archive-store.mjs';
+import {DriveVault,requestGoogleToken,sha256} from '../drive-vault.mjs';
+import {SyncEngine,resolveHeads} from '../archive-sync.mjs';
+import {newFamily,newPeriod,newVisit,buildSnapshot} from '../archive-model.mjs';
+import {CLIENT_ID,VAULT_MODE} from '../drive-config.mjs';
+const log=document.querySelector('#log'),phase=x=>{document.body.dataset.phase=x;log.textContent+=x+'\n'},assert=(label,ok)=>{if(!ok)throw Error(label);log.textContent+='PASS '+label+'\n';};
+const wait=async(fn)=>{for(let i=0;i<240;i++){if(fn())return;await new Promise(r=>setTimeout(r,250));}throw Error('controller did not restore network');};
+function randomPhoto(){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1600;const c=canvas.getContext('2d'),im=c.createImageData(1600,1600);for(let i=0;i<im.data.length;i+=65536)crypto.getRandomValues(im.data.subarray(i,Math.min(i+65536,im.data.length)));for(let i=3;i<im.data.length;i+=4)im.data[i]=255;c.putImageData(im,0,0);return canvas.toDataURL('image/png');}
+function fixtureReports(){const c=document.createElement('canvas');c.width=400;c.height=600;const ctx=c.getContext('2d');ctx.fillStyle='#ede6f0';ctx.fillRect(0,0,400,600);ctx.fillStyle='#302040';ctx.font='20px sans-serif';ctx.fillText('SYNTHETIC TEST ONLY',40,80);return new Promise(r=>c.toBlob(b=>r({1:b,2:b,3:b}),'image/jpeg',.9));}
+document.getElementById('go').onclick=async()=>{
+ let a,b,vaultA,vaultB;
+ try{
+ if(VAULT_MODE!=='test'||location.hostname!=='localhost'||location.port!=='8765')throw Error('isolated environment only');
+ document.getElementById('go').disabled=true;phase('authorizing');
+ const grant=await requestGoogleToken(CLIENT_ID);
+ a=await openArchive('LiliFailureA-'+crypto.randomUUID());b=await openArchive('LiliFailureB-'+crypto.randomUUID());
+ let interrupted=false,putCount=0;
+ vaultA=new DriveVault(a,{mode:'test',fetcher:(url,opts)=>{
+  if(opts.method==='PUT'&&new URL(url).pathname.startsWith('/upload/drive/v3/')){putCount++;if(!interrupted){interrupted=true;phase('large-put-started');}}
+  return globalThis.fetch(url,opts);
+ }});
+ vaultB=new DriveVault(b,{mode:'test'});
+ await vaultA.connect(grant.token,grant.expiresIn);await vaultB.connect(grant.token,grant.expiresIn);
+ const sa=new SyncEngine(a,vaultA),sb=new SyncEngine(b,vaultB);
+ let f=newFamily('隔離異常驗收虛構家庭 '+crypto.randomUUID().slice(0,8),['測試毛寶']);await a.saveFamily(f);
+ const p=newPeriod(f.id,'2026-12-13','2026-12-14',1);await a.savePeriod(p);
+ const base=await sa.sync();assert('family and period sync before interruption',!base.errors.length);
+ const reports=await fixtureReports(),photo=randomPhoto();
+ assert('real encoded synthetic photo > 5 MiB',new Blob([photo]).size>5*1024*1024);
+ const draft={fields:{'i-m':'虛構大型照片與異常驗收'},stoolGroups:[{count:'1',valid:true,tags:{}}],health:{medical:[]},followReasons:['虛構測試']};
+ let visit=await a.saveVisit(buildSnapshot({visit:newVisit(f.id,p.id,'2026-12-13','大型測試'),family:f,period:p,draft,photos:{p1:photo},reports,complete:true}));
+ phase('ready-for-interrupt');
+ const first=await sa.sync();
+ assert('network interruption observed',interrupted&&first.errors.some(e=>e.id===visit.id));
+ const local=await a.get('visits',visit.id);
+ assert('failed upload keeps full local bytes',local.photos.p1===photo&&local.syncState!=='synced'&&[1,2,3].every(n=>local.reports[n].size===reports[n].size));
+ phase('await-network-restore');
+ await wait(()=>document.body.dataset.resume==='yes');
+ phase('retrying');
+ const retry=await sa.sync();
+ assert('real large upload retry succeeded',!retry.errors.length&&(await a.get('visits',visit.id)).syncState==='synced'&&putCount>=2);
+ const before=await vaultA.inventory(),graph=resolveHeads(before);
+ const head=graph.get('visit:'+visit.id);assert('one nonambiguous cloud head',!!head?.head&&!head.conflict);
+ const pull=await sb.sync();assert('independent empty history restored',!pull.errors.length&&pull.pulled>=3);
+ const restored=await b.get('visits',visit.id);
+ assert('large original exact after cloud readback',restored.photos.p1===photo);
+ for(const n of [1,2,3])assert('report hash matches '+n,await sha256(restored.reports[n])===await sha256(reports[n]));
+ const again=await sa.sync(),after=await vaultA.inventory();assert('retry and unchanged sync do not duplicate files',!again.errors.length&&again.pushed===0&&after.length===before.length);
+ const oldA=await a.get('visits',visit.id),oldB=await b.get('visits',visit.id);
+ visit=await a.saveVisit(buildSnapshot({visit:oldA,family:f,period:p,draft:{...draft,followReasons:['虛構裝置A']},photos:{p1:photo},reports,complete:true}));
+ await b.saveVisit(buildSnapshot({visit:oldB,family:f,period:p,draft:{...draft,followReasons:['虛構裝置B']},photos:{p1:photo},reports,complete:true}));
+ const pushed=await sa.sync();assert('real first concurrent edit uploaded',!pushed.errors.length);
+ const conflicting=await sb.sync();assert('real divergent edit refused overwrite',conflicting.errors.some(x=>x.id===visit.id&&x.conflict));
+ assert('both local versions remain intact',(await a.get('visits',visit.id)).draft.followReasons[0]==='虛構裝置A'&&(await b.get('visits',visit.id)).draft.followReasons[0]==='虛構裝置B');
+ const finalGraph=resolveHeads(await vaultA.inventory());assert('remote head remains first version',Number(finalGraph.get('visit:'+visit.id).head.appProperties.rev)===visit.revision);
+ phase('ALL REAL FAILURE CHECKS PASSED');document.title='PASS';
+ }catch(e){log.textContent+='FAIL '+e.message;document.title='FAIL';}finally{vaultA?.disconnect();vaultB?.disconnect();a?.close();b?.close();}
+};
+</script>

@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <link rel="manifest" href="manifest.json">
     <link rel="apple-touch-icon" href="denicon.png">
-    <title>ㄌㄌ照護日誌 V8.0-dev.2</title>
+    <title>ㄌㄌ照護日誌 V8.0-dev.3</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@500;700&family=Cormorant+Garamond:ital,wght@1,600&display=swap" rel="stylesheet">
     <style>
@@ -1004,6 +1004,8 @@
     };
 
 </script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
 <script type="module" src="archive-ui.mjs"></script>
+<script>if("serviceWorker" in navigator && window.isSecureContext)navigator.serviceWorker.register("./sw.js").catch(()=>{});</script>
 </body>
 </html>

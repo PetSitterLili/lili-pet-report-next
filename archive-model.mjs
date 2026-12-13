@@ -19,10 +19,10 @@ export function editFamily(family,{name=family.name,petNames,renames={}}={}){
 export function newPeriod(familyId,start,end,expectedVisits=null){assertId(familyId,'f');validDate(start);validDate(end);if(end<start)throw Error('結束日期早於開始日期');if(expectedVisits!==null&&(!Number.isSafeInteger(expectedVisits)||expectedVisits<1))throw Error('預計趟次需為正整數');return {schema:SCHEMA,id:newId('c'),familyId,start,end,expectedVisits,revision:1};}
 export function newVisit(familyId,periodId,date,visitLabel=''){assertId(familyId,'f');assertId(periodId,'c');validDate(date);return {schema:SCHEMA,id:newId('v'),familyId,periodId,date,visitLabel:clean(visitLabel),revision:0,status:'draft',createdAt:new Date().toISOString()};}
 export function verifyParents(visit,family,period){assertId(visit.id,'v');assertId(family.id,'f');assertId(period.id,'c');if(visit.familyId!==family.id||period.familyId!==family.id||visit.periodId!==period.id)throw Error('家庭、週期或趟次不相符，拒絕儲存');validDate(visit.date);if(visit.date<period.start||visit.date>period.end)throw Error('照護日期不在指定週期，請先調整週期');}
-export function attachPetIds(draft,family){
- const result=structuredClone(draft),roster=family.pets;
- const map=names=>Array.isArray(names)?names.map(name=>{const active=roster.filter(p=>p.active&&p.name===name);const matches=active.length?active:roster.filter(p=>p.name===name);return {name,petId:matches.length===1?matches[0].id:null};}):[];
- const h=result.health;if(h){for(const k of ['observations','medical','body'])for(const item of h[k]||[])item.petRefs=map(item.pets);h.otherPetRefs=map(h.otherPets);h.vomitPetRefs=map(h.vomitPets);h.notePetRefs=map(h.notePets);}
+export function attachPetIds(draft,family,previousDraft=null){
+ const result=structuredClone(draft),roster=family.pets,prior=previousDraft?.health||{};
+ const map=(names,refs=[])=>Array.isArray(names)?names.map(name=>{const retained=refs.filter(r=>r.name===name&&r.petId&&roster.some(p=>p.id===r.petId));if(retained.length===1)return {name,petId:retained[0].petId};const active=roster.filter(p=>p.active&&p.name===name);const matches=active.length?active:roster.filter(p=>p.name===name);return {name,petId:matches.length===1?matches[0].id:null};}):[];
+ const h=result.health;if(h){for(const k of ['observations','medical','body'])for(const item of h[k]||[]){const old=(prior[k]||[]).find(o=>o.key===item.key&&o.label===item.label);item.petRefs=map(item.pets,old?.petRefs);}h.otherPetRefs=map(h.otherPets,prior.otherPetRefs);h.vomitPetRefs=map(h.vomitPets,prior.vomitPetRefs);h.notePetRefs=map(h.notePets,prior.notePetRefs);}
  return result;
 }
 export function stoolStats(groups=[]){
@@ -47,6 +47,6 @@ export function buildSnapshot({visit,family,period,draft,photos={},reports={},co
  verifyParents(visit,family,period);if(!draft||typeof draft!=='object')throw Error('沒有可保存的照護資料');
  if(complete&&Object.keys(draft.legacyHealth||{}).some(k=>['energy','appetite','mood'].includes(k)))throw Error('請先確認舊版星等觀察');
  const status=complete||visit.status==='completed'?'completed':'draft';
- return {...visit,schema:SCHEMA,revision:visit.revision+1,status,updatedAt:now.toISOString(),draft:attachPetIds(draft,family),photos:structuredClone(photos),reports:structuredClone(reports),renderState:status==='completed'&&!reportReady(reports)?'pending-render':reportReady(reports)?'ready':'not-requested',syncState:'waiting'};
+ return {...visit,schema:SCHEMA,revision:visit.revision+1,status,updatedAt:now.toISOString(),draft:attachPetIds(draft,family,visit.draft),photos:structuredClone(photos),reports:structuredClone(reports),renderState:status==='completed'&&!reportReady(reports)?'pending-render':reportReady(reports)?'ready':'not-requested',syncState:'waiting'};
 }
 export function assertRevision(existing,next){if(!existing){if(next.revision!==1)throw Error('找不到前一版資料，拒絕寫入');return;}if(existing.id!==next.id||existing.familyId!==next.familyId||existing.periodId!==next.periodId||next.revision!==existing.revision+1)throw Error('資料版本或歸檔位置衝突，本機原紀錄保留');}

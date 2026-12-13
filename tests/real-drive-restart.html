@@ -11,7 +11,7 @@ const log=document.querySelector('#log'),phase=x=>{document.body.dataset.phase=x
 const wait=async(fn)=>{for(let i=0;i<240;i++){if(fn())return;await new Promise(r=>setTimeout(r,250));}throw Error('controller did not restore network');};
 function randomPhoto(){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1600;const c=canvas.getContext('2d'),im=c.createImageData(1600,1600);for(let i=0;i<im.data.length;i+=65536)crypto.getRandomValues(im.data.subarray(i,Math.min(i+65536,im.data.length)));for(let i=3;i<im.data.length;i+=4)im.data[i]=255;c.putImageData(im,0,0);return canvas.toDataURL('image/png');}
 function fixtureReports(){const c=document.createElement('canvas');c.width=400;c.height=600;const ctx=c.getContext('2d');ctx.fillStyle='#ede6f0';ctx.fillRect(0,0,400,600);ctx.fillStyle='#302040';ctx.font='20px sans-serif';ctx.fillText('SYNTHETIC TEST ONLY',40,80);return new Promise(r=>c.toBlob(b=>r({1:b,2:b,3:b}),'image/jpeg',.9));}
-const KEY='lili-isolated-restart-fixture-v1';
+const KEY='lili-isolated-restart-fixture-v2';
 document.getElementById('go').onclick=async()=>{
  let db,vault;
  try{
@@ -22,6 +22,7 @@ document.getElementById('go').onclick=async()=>{
   const name='LiliRestart-'+crypto.randomUUID();db=await openArchive(name);
   let held=false;vault=new DriveVault(db,{mode:'test',fetcher:async(url,opts)=>{
    const response=await globalThis.fetch(url,opts);
+   if(opts.method==='PUT')log.textContent+='PUT '+response.status+'\n';
    if(opts.method==='PUT'&&response.status===308&&!held){held=true;phase('confirmed-partial-close-now');await new Promise(()=>{});}
    return response;
   }});
@@ -32,7 +33,7 @@ document.getElementById('go').onclick=async()=>{
   const visit=await db.saveVisit(buildSnapshot({visit:newVisit(family.id,period.id,'2026-12-13','重開測試'),family,period,draft,photos:{p1:photo},reports,complete:true}));
   const hash=await sha256(new Blob([photo],{type:'text/plain'}));const reportHashes=await Promise.all([1,2,3].map(n=>sha256(reports[n])));
   localStorage.setItem(KEY,JSON.stringify({name,id:visit.id,hash,reportHashes}));
-  phase('uploading');await engine.sync();throw Error('expected test page to close during partial upload');
+  phase('uploading');const attempt=await engine.sync();throw Error('expected partial upload: '+JSON.stringify(attempt.errors.map(e=>({kind:e.kind,message:e.message}))));
  }
  db=await openArchive(saved.name);const visit=await db.get('visits',saved.id);
  assert('previous working snapshot survives closed page',!!visit&&visit.status==='completed'&&visit.syncState!=='synced'&&await sha256(new Blob([visit.photos.p1],{type:'text/plain'}))===saved.hash);

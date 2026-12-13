@@ -2,7 +2,7 @@ import {newFamily,editFamily,newPeriod,newVisit,localDate,namesFromText,buildSna
 import {openArchive} from './archive-store.mjs';
 import {DriveVault,requestGoogleToken,AuthRequired} from './drive-vault.mjs';
 import {SyncEngine} from './archive-sync.mjs';
-import {CLIENT_ID} from './drive-config.mjs';
+import {CLIENT_ID,VAULT_MODE} from './drive-config.mjs';
 const E=window.liliEditor,panel=document.getElementById('archive-panel'),completeBtn=document.getElementById('archive-complete'),nextBtn=document.getElementById('archive-next');
 const el=(tag,text='',cls='')=>{const x=document.createElement(tag);x.textContent=text;if(cls)x.className=cls;return x;};
 const button=(text,fn,primary=false)=>{const b=el('button',text,'archive-button'+(primary?' primary':''));b.type='button';b.onclick=()=>run(fn);return b;};
@@ -16,7 +16,7 @@ const content=el('div');const pendingInfo=el('div','','archive-caption');
 const cloudPanel=el('div','','archive-card'),cloudStatus=el('div','🟠 雲端尚未連接','archive-status'),cloudActions=el('div','','archive-line');
 cloudStatus.setAttribute('role','status');
 let vault=null,engine=null,cloudTimer=null,lastInteraction=Date.now(),cloudActive=false,authActive=false,needsRefresh=false,cloudRetry=0;
-function cloudLabel(t,dot='🟠'){cloudStatus.textContent=dot+' '+t;}
+function cloudLabel(t,dot='🟠'){cloudStatus.textContent=dot+' '+(VAULT_MODE==='test'?'[隔離測試] ':'')+t;}
 function cloudButton(text,handler){const b=el('button',text,'archive-button');b.type='button';b.onclick=handler;return b;}
 const connectButton=cloudButton('連接 Google Drive',connectCloud),retryButton=cloudButton('重新同步',()=>scheduleCloud(0)),disconnectButton=cloudButton('中斷連線',()=>{vault?.disconnect();clearTimeout(cloudTimer);cloudLabel('雲端未連接；本機紀錄保留');refreshPending().catch(displayError);updateCloudButtons();}),refreshButton=cloudButton('更新歷史列表',()=>run(async()=>{needsRefresh=false;await render();updateCloudButtons();}));
 cloudActions.append(connectButton,retryButton,disconnectButton,refreshButton);cloudPanel.append(cloudStatus,cloudActions);
@@ -27,7 +27,7 @@ async function connectCloud(){
  if(authActive||!CLIENT_ID)return;authActive=true;updateCloudButtons();cloudLabel('Google 授權中');
  try{
    // Must be invoked immediately from the user's button click.
-   const {token,expiresIn}=await requestGoogleToken(CLIENT_ID);await vault.connect(token,expiresIn);cloudRetry=0;cloudLabel('已連接・準備同步');scheduleCloud(100);
+   const {token,expiresIn}=await requestGoogleToken(CLIENT_ID);await vault.connect(token,expiresIn);cloudRetry=0;cloudLabel((VAULT_MODE==='test'?'隔離測試環境・':'')+'已連接・準備同步');scheduleCloud(100);
  }catch(e){cloudLabel(e.message||'連線未完成','🔴');}finally{authActive=false;updateCloudButtons();await refreshPending();}
 }
 async function runCloud(){
@@ -208,7 +208,7 @@ async function init(){
    const acquired=await new Promise(resolve=>{navigator.locks.request('lili-report-v8-working-editor',{mode:'exclusive',ifAvailable:true},lock=>{resolve(!!lock);if(lock)return new Promise(()=>{});}).catch(()=>resolve(false));});
    if(!acquired){E.freeze(true);throw Error('另一個日誌視窗正在使用工作區，請關閉另一個視窗後重新開啟');}
  }
- store=await openArchive();vault=new DriveVault(store);engine=new SyncEngine(store,vault);panel.replaceChildren(el('div','家庭與照護歷程','editor-title'),status,cloudPanel,pendingInfo,content);if(!CLIENT_ID)cloudLabel('尚未設定日誌專用 Google OAuth；本機可正常使用');updateCloudButtons();
+ store=await openArchive();vault=new DriveVault(store,{mode:VAULT_MODE});engine=new SyncEngine(store,vault);panel.replaceChildren(el('div','家庭與照護歷程','editor-title'),status,cloudPanel,pendingInfo,content);if(!CLIENT_ID)cloudLabel('尚未設定日誌專用 Google OAuth；本機可正常使用');updateCloudButtons();
  const ctx=E.context();if(ctx){working=await store.get('visits',ctx.id);if(!working||working.familyId!==ctx.familyId||working.periodId!==ctx.periodId)throw Error('目前暫存的歸檔識別碼無法確認，請保留畫面');selectedFamily=ctx.familyId;selectedPeriod=ctx.periodId;dirty=!sameSnapshot(E.capture(),await E.photos(),working);if(!dirty)E.restoreReports(working.reports);}
  E.onEdit(schedule);window.liliArchive={next:()=>run(next),store};
  completeBtn.onclick=()=>run(finish);nextBtn.onclick=()=>run(next);nameLocks();await render();updateButtons();setStatus(ctx?'已恢復目前照護工作區':'本機資料庫已就緒・Drive 尚未連接');

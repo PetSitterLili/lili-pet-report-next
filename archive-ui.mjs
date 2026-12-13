@@ -20,6 +20,12 @@ function emptyDraft(f=null,v=null){return {schema:75,fields:{'i-h':f?.name||'','
 async function unassignedHasData(){const d=E.capture();return Object.entries(d.fields).some(([k,v])=>k!=='i-s'&&String(v).trim())||d.tags.length||d.choices.length||d.stoolGroups.some(g=>g.count!==''||g.location||Object.keys(g.tags).length)||d.health.manualFollow||Object.keys(d.legacyHealth).length||Object.keys(await E.photos()).length>0;}
 async function refreshPending(){const q=await store.queued();pendingInfo.textContent=q.length?'本機保留 '+q.length+' 筆待雲端處理紀錄（目前尚未連接 Drive）':'目前沒有待處理紀錄；Drive 尚未連接。';}
 function schedule(){dirty=true;setStatus('照護內容已變更・本機暫存中');clearTimeout(saveTimer);if(E.context())saveTimer=setTimeout(()=>{if(busy||E.busy()){schedule();return;}idleTask=saveCurrent(false,false).catch(displayError).finally(()=>idleTask=null);},1800);}
+function cleanComparable(value){
+ if(Array.isArray(value))return value.map(cleanComparable);
+ if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).filter(k=>!['petRefs','otherPetRefs','vomitPetRefs','notePetRefs'].includes(k)).sort().map(k=>[k,cleanComparable(value[k])]));
+ return value;
+}
+function sameSnapshot(draft,photos,existing){return !!existing&&JSON.stringify(cleanComparable(draft))===JSON.stringify(cleanComparable(existing.draft))&&JSON.stringify(cleanComparable(photos))===JSON.stringify(cleanComparable(existing.photos));}
 async function saveCurrent(complete=false,force=false){
  const ctx=E.context();if(!ctx)return null;
  if(!dirty&&!force&&!complete&&working)return working;
@@ -32,6 +38,8 @@ async function saveCurrent(complete=false,force=false){
  if(existing&&working&&existing.revision!==working.revision)throw Error('另一個視窗已修改此趟次，請勿覆蓋');
  if(!existing&&(!working||working.id!==ctx.id))throw Error('找不到工作中的趟次');
  const visit=existing||working;verifyParents(visit,f,p);
+ const unchanged=sameSnapshot(snapshotDraft,photos,existing);
+ if(unchanged&&!complete){working=existing;dirty=false;E.restoreReports(existing.reports);return existing;}
  let reports=E.reports();
  // Completed visits with changed content become pending-render, not falsely current.
  if(complete)reports=await E.renderAll();
@@ -157,8 +165,12 @@ async function render(){
 }
 async function init(){
  for(let i=0;i<100&&!E.ready();i++)await new Promise(r=>setTimeout(r,100));if(!E.ready())throw Error('原日誌暫存未能開啟');
+ if(navigator.locks){
+   const acquired=await new Promise(resolve=>{navigator.locks.request('lili-report-v8-working-editor',{mode:'exclusive',ifAvailable:true},lock=>{resolve(!!lock);if(lock)return new Promise(()=>{});}).catch(()=>resolve(false));});
+   if(!acquired){E.freeze(true);throw Error('另一個日誌視窗正在使用工作區，請關閉另一個視窗後重新開啟');}
+ }
  store=await openArchive();panel.replaceChildren(el('div','家庭與照護歷程','editor-title'),status,pendingInfo,content);
- const ctx=E.context();if(ctx){working=await store.get('visits',ctx.id);if(!working||working.familyId!==ctx.familyId||working.periodId!==ctx.periodId)throw Error('目前暫存的歸檔識別碼無法確認，請保留畫面');selectedFamily=ctx.familyId;selectedPeriod=ctx.periodId;dirty=true;}
+ const ctx=E.context();if(ctx){working=await store.get('visits',ctx.id);if(!working||working.familyId!==ctx.familyId||working.periodId!==ctx.periodId)throw Error('目前暫存的歸檔識別碼無法確認，請保留畫面');selectedFamily=ctx.familyId;selectedPeriod=ctx.periodId;dirty=!sameSnapshot(E.capture(),await E.photos(),working);if(!dirty)E.restoreReports(working.reports);}
  E.onEdit(schedule);window.liliArchive={next:()=>run(next),store};
  completeBtn.onclick=()=>run(finish);nextBtn.onclick=()=>run(next);nameLocks();await render();updateButtons();setStatus(ctx?'已恢復目前照護工作區':'本機資料庫已就緒・Drive 尚未連接');
  if(dirty)schedule();

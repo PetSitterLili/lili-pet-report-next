@@ -1,0 +1,23 @@
+# V8.0 日誌專用 Google OAuth 設定／隔離驗收
+狀態：2026-12-13，尚未建立本日誌的 OAuth Client ID、未連接正式 Google Drive。正式 main 保持 V7.3.3。
+
+## 安全邊界
+- 與 CRM 分開的 Google Cloud 專案及 Web OAuth Client；指定ㄌㄌ保姆 Google 帳號。只要求 https://www.googleapis.com/auth/drive.file，拒絕額外 scope；Google 存取權杖只存在執行中的記憶體。
+- 公開 GitHub 僅放程式、虛構測試資料及可公開的 Web Client ID。不得將 client secret、OAuth token、真實家庭資料、照片放入 GitHub。
+- 開發階段 drive-config.mjs 為 CLIENT_ID=''、VAULT_MODE='test'。測試只可在 localhost／127.0.0.1，使用全新隔離瀏覽器 profile、虛構家庭與 Drive 根資料夾「ㄌㄌ保姆_數位照護日誌_隔離測試」；正式資料夾採另一個 appProperties 命名空間，不得將測試資料遷入正式。
+- 任何真實上傳前須由使用者完成 Google 同意畫面；不要求密碼、不修改既有 CRM OAuth、不刪除現有檔案。
+
+## 建立專案（由使用者登入後操作）
+1. https://console.cloud.google.com/ ，確認使用保姆帳號，建立新的日誌專案，例如 Lili Care Report。不要使用 CRM 專案。
+2. 啟用 Google Drive API：https://console.cloud.google.com/apis/library/drive.googleapis.com 。
+3. Google Auth Platform 設定 Branding／Audience／Data Access。外部應用若處於測試狀態，加入保姆帳號為 test user；資料範圍僅 drive.file，不要求完整 Drive 讀寫。
+4. Clients > Create client > Web application。Authorized JavaScript origins 加入隔離測試 http://localhost:8765 （Box 測試伺服器必須使用完全相同 origin），以及正式 https://petsitterlili.github.io （僅 origin，不含 repo 路徑）；token model 不需要設定回呼 redirect URI。若測試改用別的 port，必須同時變更授權 origin。
+5. 只提供 Web Client ID（格式 xxx-xxx.apps.googleusercontent.com），可填入 drive-config.mjs。不要提供 Client Secret。
+6. 使用新的隔離 Box Chrome profile、localhost 測試站；本人於 Google 同意畫面授權。只使用虛構家庭，測試帳號／scope、獨立根目錄、三頁高清 JPEG 與原圖、斷線重試、同日多趟、第二個隔離 profile 還原、衝突停寫、未同步保留。確認沒有修改 CRM 或正式資料。
+7. 驗收通過後再切換 VAULT_MODE='production'、使用正式獨立根資料夾；驗證 production origin、遷移現有本機草稿、Android 實機及上線回退方案。每次發佈靜態資源須更新 sw.js cache 版本。未通過不可部署 main。
+
+官方參考：
+- https://developers.google.com/identity/oauth2/web/guides/use-token-model
+- https://developers.google.com/identity/oauth2/web/reference/js-reference
+- https://developers.google.com/workspace/drive/api/guides/create-file
+- https://developers.google.com/workspace/drive/api/guides/manage-uploads

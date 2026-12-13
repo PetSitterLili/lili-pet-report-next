@@ -12,7 +12,7 @@ export const jsonBlob=v=>new Blob([JSON.stringify(canonical(v))],{type:'applicat
 export class CloudConflict extends Error{constructor(message){super(message);this.name='CloudConflict';}}
 export class AuthRequired extends Error{constructor(message='Google 授權已到期，請重新連接；本機資料保留'){super(message);this.name='AuthRequired';}}
 export class DriveVault{
- constructor(store,{fetcher=fetch,account=ACCOUNT,mode='production'}={}){if(!['production','test'].includes(mode))throw Error('無效日誌環境');this.store=store;this.fetcher=fetcher;this.account=account;this.mode=mode;this.app=mode==='test'?APP+'-test':APP;this.rootName=mode==='test'?ROOT_NAME+'_隔離測試':ROOT_NAME;this.bindingKey=mode==='test'?'drive-root-test':'drive-root';this.token=null;this.expires=0;this.root=null;}
+ constructor(store,{fetcher=(...args)=>globalThis.fetch(...args),account=ACCOUNT,mode='production'}={}){if(!['production','test'].includes(mode))throw Error('無效日誌環境');this.store=store;this.fetcher=fetcher;this.account=account;this.mode=mode;this.app=mode==='test'?APP+'-test':APP;this.rootName=mode==='test'?ROOT_NAME+'_隔離測試':ROOT_NAME;this.bindingKey=mode==='test'?'drive-root-test':'drive-root';this.token=null;this.expires=0;this.root=null;}
  connected(){return !!this.token&&Date.now()<this.expires-10000&&!!this.root;}
  disconnect(){this.token=null;this.expires=0;this.root=null;}
  async request(url,options={},raw=false){

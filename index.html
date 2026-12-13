@@ -589,18 +589,46 @@
     });
     const workflowIds=['basic','food','water','toilet','health','interaction','environment','output'];
     const workflowNav=document.getElementById('workflow-nav');
-    let currentAnchor='basic', workflowTrail=['basic'], jumpLock=0, scrollFrame=0, leaveBusy=false;
+    const navKey='lili-care-workflow-v2:'+location.pathname;
+    let currentAnchor='basic', workflowTrail=['basic'], jumpLock=0, scrollFrame=0, leaveBusy=false, navigationPending=false, interactionSincePop=false, restoringHistory=false;
+    const routeState=()=>history.state?.liliWorkflow===navKey?history.state:null;
+    const validTrail=t=>Array.isArray(t)&&t.length>0&&t.every(id=>workflowIds.includes(id));
     function markAnchor(id){currentAnchor=id;workflowNav.querySelectorAll('[data-anchor]').forEach(b=>b.getAttribute('data-anchor')===id?b.setAttribute('aria-current','location'):b.removeAttribute('aria-current'));}
-    function rememberAnchor(id){if(workflowTrail[workflowTrail.length-1]!==id)workflowTrail.push(id);if(workflowTrail.length>100)workflowTrail.splice(1,workflowTrail.length-100);markAnchor(id);}
-    function jumpTo(id,record=true){const el=document.getElementById(id);if(!el)return;if(record)rememberAnchor(id);else markAnchor(id);jumpLock=Date.now()+700;if(id==='basic')window.scrollTo({top:0,behavior:'smooth'});else el.scrollIntoView({behavior:'smooth',block:'start'});}
-    function syncAnchorOnScroll(){if(Date.now()<jumpLock)return;let active='basic';for(const id of workflowIds){if(document.getElementById(id).getBoundingClientRect().top<=95)active=id;else break;}if(active!==currentAnchor)rememberAnchor(active);}
+    function armWorkflowHistory(){
+        const state=routeState();if(state?.kind==='route')return true;
+        if(!interactionSincePop||leaveBusy||navigationPending||state?.kind==='released')return false;
+        try{
+            const base={liliWorkflow:navKey,kind:'exit',hasPrior:state?.hasPrior??history.length>1};
+            history.replaceState(base,'');history.pushState({...base,kind:'route',trail:['basic']},'');
+            workflowTrail=['basic'];return true;
+        }catch{ return false; }
+    }
+    function recordInteraction(event){
+        if(!event.isTrusted)return;
+        interactionSincePop=true;
+        if(routeState()?.kind==='released')return;
+        armWorkflowHistory();
+    }
+    // A real user interaction precedes history creation; avoid browser back-button skipping.
+    for(const type of ['pointerup','click','keyup','touchend'])document.addEventListener(type,recordInteraction,{capture:true,passive:true});
+    function rememberAnchor(id){
+        if(workflowTrail[workflowTrail.length-1]!==id){
+            const state=routeState(),trail=[...workflowTrail,id];
+            if(state?.kind==='route'&&interactionSincePop){
+                try{history.pushState({...state,trail},'');workflowTrail=trail;}catch{workflowTrail=trail;}
+            }else if(!state){workflowTrail=trail;}
+        }
+        markAnchor(id);
+    }
+    function jumpTo(id,record=true,behavior='smooth'){const el=document.getElementById(id);if(!el)return;if(record)rememberAnchor(id);else markAnchor(id);jumpLock=Date.now()+700;if(id==='basic')window.scrollTo({top:0,behavior});else el.scrollIntoView({behavior,block:'start'});}
+    function syncAnchorOnScroll(){if(Date.now()<jumpLock)return;let active='basic';for(const id of workflowIds){if(document.getElementById(id).getBoundingClientRect().top<=95)active=id;else break;}if(active!==currentAnchor)markAnchor(active);}
     window.addEventListener('scroll',()=>{if(scrollFrame)return;scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;syncAnchorOnScroll();});},{passive:true});
-    workflowNav.querySelectorAll('[data-anchor]').forEach(b=>b.addEventListener('click',()=>jumpTo(b.dataset.anchor)));
-    async function workflowBack(){
-        if(photoMoveBusy||archiveLock||drag?.active)return;
-        if(workflowTrail.length>1){workflowTrail.pop();jumpTo(workflowTrail[workflowTrail.length-1],false);return;}
-        if(currentAnchor!=='basic'){workflowTrail=['basic'];jumpTo('basic',false);return;}
-        if(leaveBusy||!confirm('確定要離開照護日誌嗎？本次資料將保留在本機暫存。'))return;
+    workflowNav.querySelectorAll('[data-anchor]').forEach(b=>b.addEventListener('click',()=>{armWorkflowHistory();jumpTo(b.dataset.anchor);}));
+    function restoreForward(){
+        restoringHistory=true;navigationPending=true;history.forward();
+    }
+    async function saveAndLeave(base){
+        if(leaveBusy)return;
         leaveBusy=true;
         try{
             if(!ready)throw Error('storage not ready');
@@ -608,9 +636,42 @@
             const draft=captureDraft();
             await writeDB('state',store=>store.put(draft,'draft'));
             try{localStorage.setItem(STORAGE_KEY,JSON.stringify(draft));}catch(e){}
-            if(history.length>1)history.back();else{window.close();if(!window.closed)alert('本機暫存已儲存，可使用手機系統返回或關閉 App。');}
-        }catch(error){storageError();}
+            // The exit entry is already active. Do not push another history entry.
+            if(base?.kind==='exit'){
+                history.replaceState({...base,kind:'released'},'');
+                if(base.hasPrior)history.back();
+                else alert('本機暫存已儲存，可使用手機系統返回或關閉 App。');
+            }else if(history.length>1)history.back();
+            else alert('本機暫存已儲存，可使用手機系統返回或關閉 App。');
+        }catch(error){storageError();if(base?.kind==='exit')restoreForward();}
         finally{leaveBusy=false;}
+    }
+    window.addEventListener('popstate',async event=>{
+        const state=event.state?.liliWorkflow===navKey?event.state:null;
+        navigationPending=false;interactionSincePop=false;
+        if(!state)return;
+        if(restoringHistory){restoringHistory=false;if(state.kind==='route'&&validTrail(state.trail)){workflowTrail=state.trail;jumpTo(workflowTrail.at(-1),false,'auto');}return;}
+        if(state.kind==='route'&&validTrail(state.trail)){
+            if(photoMoveBusy||archiveLock||drag?.active){restoreForward();return;}
+            workflowTrail=state.trail;jumpTo(workflowTrail.at(-1),false,'auto');return;
+        }
+        if(state.kind!=='exit')return;
+        if(photoMoveBusy||archiveLock||drag?.active||leaveBusy){restoreForward();return;}
+        if(currentAnchor!=='basic'){restoreForward();return;}
+        if(!confirm('確定要離開照護日誌嗎？本次資料將保留在本機暫存。')){restoreForward();return;}
+        await saveAndLeave(state);
+    });
+    async function workflowBack(){
+        if(photoMoveBusy||archiveLock||drag?.active||leaveBusy||navigationPending)return;
+        const state=routeState();
+        if(state?.kind==='route'){
+            const last=workflowTrail.at(-1);
+            if(currentAnchor!==last){jumpTo(last,false,'auto');return;}
+            navigationPending=true;history.back();return;
+        }
+        if(workflowTrail.length>1){workflowTrail.pop();jumpTo(workflowTrail.at(-1),false,'auto');return;}
+        if(currentAnchor!=='basic'){workflowTrail=['basic'];jumpTo('basic',false,'auto');return;}
+        if(confirm('確定要離開照護日誌嗎？本次資料將保留在本機暫存。'))await saveAndLeave(state);
     }
     document.getElementById('workflow-back').addEventListener('click',workflowBack);
     let gesture=null;
@@ -625,7 +686,10 @@
         if(t&&g.x-t.clientX>75&&Math.abs(g.y-t.clientY)<40&&Date.now()-g.time<650)workflowBack();
     },{passive:true});
     editor.addEventListener('touchcancel',()=>gesture=null,{passive:true});
-    markAnchor('basic');
+    try{history.scrollRestoration='manual';}catch{}
+    const initialRoute=routeState();
+    if(initialRoute?.kind==='route'&&validTrail(initialRoute.trail)){workflowTrail=initialRoute.trail;requestAnimationFrame(()=>jumpTo(workflowTrail.at(-1),false,'auto'));}
+    else markAnchor('basic');
 
     function storageError() {
         if (!storageWarningShown) {

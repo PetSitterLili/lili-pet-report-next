@@ -78,7 +78,7 @@ export class ArchiveStore{
   if(other.status==='completed'&&picked.status!=='completed')throw Error('不能將已完成照護降回草稿，請保留已完成版本');
   return this.tx(['families','periods','visits','queue','cloud','conflicts'],'readwrite',async s=>{
    const [current,f,p]=await Promise.all([req(s.visits.get(local.id)),req(s.families.get(local.familyId)),req(s.periods.get(local.periodId))]);
-   if(!current||current.revision!==local.revision||current.familyId!==local.familyId||current.periodId!==local.periodId)throw Error('本機版本已變更，請重新比較');
+   if(!current||current.revision!==local.revision||current.updatedAt!==local.updatedAt||current.familyId!==local.familyId||current.periodId!==local.periodId)throw Error('本機版本已變更，請重新比較');
    if(!f||!p)throw Error('家庭或週期不存在');verifyParents(current,f,p);verifyParents(remote,f,p);
    const backup={id:'backup-'+crypto.randomUUID(),visitId:local.id,familyId:local.familyId,periodId:local.periodId,date:local.date,visitLabel:local.visitLabel,createdAt:new Date().toISOString(),choice,local:current,remote,head};
    await req(s.conflicts.put(backup));

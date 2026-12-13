@@ -53,6 +53,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleCl
 document.addEventListener('input',()=>{lastInteraction=Date.now();scheduleCloud();},{passive:true});
 document.addEventListener('pointerdown',()=>{lastInteraction=Date.now();scheduleCloud();},{passive:true});
 function conflictCaption(kind){return {family:'家庭資料',period:'照護週期',visit:'照護趟次'}[kind]||'紀錄';}
+function visitSyncLabel(v){return ({synced:'🟢 已同步',waiting:'🟠 本機已存・待同步',syncing:cloudActive?'🟠 同步處理中':'🟠 待確認同步',failed:'🔴 同步未完成・本機保留',conflict:'🔴 版本待確認','pending-render':'🟠 高清報告待補'})[v.syncState]||'🟠 本機已存';}
 function localTime(value){if(!value)return '未記錄';const d=new Date(value);return Number.isFinite(+d)?d.toLocaleString('zh-TW',{timeZone:'Asia/Taipei'}):String(value);}
 function describeRecord(kind,record){
  if(!record)return ['無本機紀錄'];
@@ -125,7 +126,7 @@ async function renderConflicts(){
  if(backups.length){
   const d=el('details');d.append(el('summary','版本備存（'+backups.length+'）'));
   for(const meta of backups.sort((a,b)=>b.createdAt.localeCompare(a.createdAt))){
-   const target=el('div'),box=card(el('strong',meta.date+' '+meta.visitLabel),cap(localTime(meta.createdAt)+'・'+(meta.choice==='local'?'保留本機':'採用雲端')),line(button('查看備存',async()=>{const b=await store.get('conflicts',meta.id);target.replaceChildren(versionCard('visit','原本機版本',b.local),versionCard('visit','原雲端版本',b.remote));}),button('下載兩份備存',async()=>exportConflict(await store.get('conflicts',meta.id)))),target);d.append(box);
+   const family=await store.get('families',meta.familyId);const target=el('div'),box=card(el('strong',(family?.name||'家庭')+'｜'+meta.date+' '+meta.visitLabel),cap(localTime(meta.createdAt)+'・'+(meta.choice==='local'?'保留本機':'採用雲端')),line(button('查看備存',async()=>{const b=await store.get('conflicts',meta.id);target.replaceChildren(versionCard('visit','原本機版本',b.local),versionCard('visit','原雲端版本',b.remote));}),button('下載兩份備存',async()=>exportConflict(await store.get('conflicts',meta.id)))),target);d.append(box);
   }conflictPanel.append(d);
  }
  updateCloudButtons();
@@ -167,7 +168,7 @@ async function saveCurrent(complete=false,force=false){
  if(E.revision()!==startRev){if(complete)throw Error('生成期間內容已改變，請重試');schedule();return working;}
  const saved=await store.saveVisit(buildSnapshot({visit,family:f,period:p,draft:snapshotDraft,photos,reports,complete}));
  working=saved;dirty=E.revision()!==startRev;
- if(dirty)schedule();else setStatus(saved.renderState==='pending-render'?'已本機歸檔・高清圖待補產生':saved.status==='completed'?'本機已歸檔・等待雲端連線':'本機草稿已保存・等待雲端連線');
+ if(dirty)schedule();else setStatus(saved.renderState==='pending-render'?'已本機歸檔・高清圖待補產生':saved.status==='completed'?'本機已歸檔・等待雲端同步':'本機草稿已保存・等待雲端同步');
  await refreshPending();scheduleCloud();return saved;
 }
 async function run(fn){
@@ -280,7 +281,7 @@ async function render(){
  const list=el('details');list.id='archive-visit-list';list.append(el('summary','歷史／草稿紀錄（'+visits.length+'）'));
  for(const v of visits.sort((a,b)=>b.date.localeCompare(a.date)||b.createdAt.localeCompare(a.createdAt))){
    const d=card(el('strong',v.date+' '+v.visitLabel),cap((v.status==='completed'?'已歸檔':'未完成草稿')+'・'+(v.renderState==='ready'?'高清圖備妥':v.renderState==='pending-render'?'高清圖待生成':'尚未輸出')));
-   const viewer=el('div');d.append(line(button(v.status==='completed'?'開啟編輯':'繼續照護',()=>openVisit(v)),button('查閱高清圖',async()=>{const latest=await store.get('visits',v.id);viewer.replaceChildren();renderReports(latest,viewer);})),viewer);list.append(d);
+   d.append(cap(visitSyncLabel(v)));const viewer=el('div');d.append(line(button(v.status==='completed'?'開啟編輯':'繼續照護',()=>openVisit(v)),button('查閱高清圖',async()=>{const latest=await store.get('visits',v.id);viewer.replaceChildren();renderReports(latest,viewer);})),viewer);list.append(d);
  }
  content.append(list);await refreshPending();
 }
@@ -293,7 +294,7 @@ async function init(){
  store=await openArchive();vault=new DriveVault(store,{mode:VAULT_MODE});engine=new SyncEngine(store,vault);panel.replaceChildren(el('div','家庭與照護歷程','editor-title'),status,cloudPanel,pendingInfo,content);if(!CLIENT_ID)cloudLabel('尚未設定日誌專用 Google OAuth；本機可正常使用');updateCloudButtons();
  const ctx=E.context();if(ctx){working=await store.get('visits',ctx.id);if(!working||working.familyId!==ctx.familyId||working.periodId!==ctx.periodId)throw Error('目前暫存的歸檔識別碼無法確認，請保留畫面');selectedFamily=ctx.familyId;selectedPeriod=ctx.periodId;dirty=!sameSnapshot(E.capture(),await E.photos(),working);if(!dirty)E.restoreReports(working.reports);}
  E.onEdit(schedule);window.liliArchive={next:()=>run(next),store};
- completeBtn.onclick=()=>run(finish);nextBtn.onclick=()=>run(next);nameLocks();await render();await renderConflicts();updateButtons();setStatus(ctx?'已恢復目前照護工作區':'本機資料庫已就緒・Drive 尚未連接');
+ completeBtn.onclick=()=>run(finish);nextBtn.onclick=()=>run(next);nameLocks();await render();await renderConflicts();updateButtons();setStatus(ctx?'已恢復目前照護工作區':'本機資料庫已就緒');
  if(dirty)schedule();
 }
 init().catch(e=>{panel.append(el('p','歷史功能尚未就緒：'+e.message,'archive-status'));completeBtn.disabled=true;nextBtn.disabled=true;});

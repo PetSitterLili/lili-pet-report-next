@@ -25,3 +25,9 @@
 ## 實際設定進度
 - 使用者已登入 Box 的 Google Cloud，控制台支援電子郵件確認為保姆帳號。已建立獨立專案 Lili Care Report，project ID: lili-care-report。已按下 Google Drive API 啟用，尚待重新確認啟用狀態。
 - Google Auth Platform 設定精靈已填 Lili Care Report、保姆支援／聯絡電子郵件、外部測試使用者類型。停在使用者資料政策同意畫面，由使用者本人確認後才建立品牌設定。尚未建立 Client ID、設定 test user / scope、上傳測試資料或修改正式站。不升級付費、不修改 CRM。Box 瀏覽器初始控制連線曾中斷，以新分頁與 active tab 恢復操作。
+
+### 設定續記（2026-12-13）
+- 使用者已親自確認 Google API 使用者資料政策；OAuth 品牌設定建立完成。Audience 維持外部／測試狀態，測試名單只新增保姆帳號。Drive API 詳細頁確認狀態已啟用。
+- Data Access 已儲存唯一非機密範圍 drive.file，機密／受限制範圍皆空白。建立 Web OAuth Client：Lili Care Report Web；授權 JavaScript origins 為 http://localhost:8765 與 https://petsitterlili.github.io，未設定 redirect URI，未啟用 AI 代理選項。
+- 公開 Client ID 已填入 drive-config.mjs（7d1d16b32a46d640df15435e5b831fff90a5be88）；仍為 VAULT_MODE='test'，Service Worker cache 版本已更新（5454b53852a2d1d69480fb3f13b5be2ff503290e）。沒有將 Client Secret 或 token 寫入 GitHub。
+- Box 開啟全新獨立 Chrome profile /workspace/lili-oauth-test-profile-hMbdJB（CDP 9331）、本機 http://localhost:8765/index.html（server PID 記錄 /tmp/lili-oauth-test-http.pid），目前畫面是 Lili Care Report Google 登入彈窗，等待本人登入及同意。尚未取得授權或建立 Drive 測試資料夾，尚未上傳任何真實或虛構照護資料。Box 運行中供使用者完成當前互動；後續測試結束應關閉本機測試伺服器並休眠。原正式站與 CRM 不變。

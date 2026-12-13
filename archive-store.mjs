@@ -31,7 +31,16 @@ export class ArchiveStore{
    return saved;
   });
  }
- async visitsFor(familyId,periodId){return (await this.list('visits')).filter(v=>v.familyId===familyId&&(!periodId||v.periodId===periodId));}
+ // Keep large image payloads out of history lists; fetch a complete visit only when opened or changed.
+ async visitIndex(familyId=null,periodId=null){
+  return this.tx(['visits'],'readonly',s=>new Promise((resolve,reject)=>{
+   const rows=[],r=s.visits.openCursor();r.onerror=()=>reject(r.error);
+   r.onsuccess=()=>{const cursor=r.result;if(!cursor){resolve(rows);return;}
+    const v=cursor.value;if((!familyId||v.familyId===familyId)&&(!periodId||v.periodId===periodId)){const {photos,reports,...index}=v;rows.push(index);}cursor.continue();
+   };
+  }));
+ }
+ async visitsFor(familyId,periodId){return this.visitIndex(familyId,periodId);}
  async queued(){return (await this.list('queue')).filter(q=>q.state!=='synced');}
  markSync(id,revision,state,remote=null){
   if(!['waiting','syncing','synced','failed','conflict','pending-render'].includes(state))throw Error('無效同步狀態');

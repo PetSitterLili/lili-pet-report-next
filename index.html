@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <link rel="manifest" href="manifest.json">
     <link rel="apple-touch-icon" href="denicon.png">
-    <title>ㄌㄌ照護日誌 V7.5.0</title>
+    <title>ㄌㄌ照護日誌 V8.0-dev.2</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@500;700&family=Cormorant+Garamond:ital,wght@1,600&display=swap" rel="stylesheet">
     <style>
@@ -187,6 +187,21 @@
         .photo-box-edit.has-photo input {touch-action:pan-y}
         #stg-medical-options {white-space:pre-wrap}
 
+
+        #archive-panel {padding:12px;margin-bottom:10px}
+        #archive-panel .archive-status {font-size:12px;color:var(--m-purple);margin:5px 0}
+        #archive-panel .archive-line {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+        #archive-panel .archive-line>* {min-width:0}
+        #archive-panel .archive-button {flex:1;min-height:38px;padding:6px;border:1px solid #E0D7EA;border-radius:10px;background:var(--m-bg);color:var(--m-purple);font:inherit;font-size:12px}
+        #archive-panel .archive-button.primary {background:var(--m-purple);color:white}
+        #archive-panel .archive-card {border:1px solid #E0D7EA;border-radius:12px;padding:8px;margin:8px 0;overflow-wrap:anywhere}
+        #archive-panel details summary {cursor:pointer;color:var(--m-purple);font-size:13px}
+        #archive-panel input,#archive-panel select {font:inherit;font-size:13px;min-height:36px}
+        #archive-panel input[type=date],#archive-panel input[type=number] {border:1px solid #E0D7EA;border-radius:8px;background:var(--m-bg);color:var(--m-purple);box-sizing:border-box;max-width:100%}
+        #archive-panel .archive-caption {color:var(--m-purple-light);font-size:11px;margin:4px 0}
+        #archive-panel .archive-flag {font-size:12px;background:#F4F0F7;padding:6px;border-radius:8px;margin:4px 0}
+        #archive-panel .archive-report {width:100%;height:auto;display:block;border-radius:8px;margin:6px 0}
+        #archive-panel [hidden] {display:none!important}
     </style>
 </head>
 <body>
@@ -195,7 +210,7 @@
         <p>The Pet Sitter Lili</p>
     </div>
     <nav id="workflow-nav" aria-label="照護區域快速跳轉"><button type="button" id="workflow-back" aria-label="返回上一個照護區域">‹ 返回</button><button type="button" data-anchor="basic">基本</button><button type="button" data-anchor="food">飲食</button><button type="button" data-anchor="water">飲水</button><button type="button" data-anchor="toilet">排泄</button><button type="button" data-anchor="health">健康</button><button type="button" data-anchor="interaction">互動</button><button type="button" data-anchor="environment">環境</button><button type="button" data-anchor="output">輸出</button></nav>
-<div class="editor-container"><div id="workflow-family" aria-live="polite">當前服務對象：尚未填寫</div>
+<div class="editor-container"><div id="workflow-family" aria-live="polite">當前服務對象：尚未填寫</div><section id="archive-panel" class="editor-section" aria-label="家庭與歷史照護"><div class="editor-title">家庭與照護歷程</div><p class="v75-hint">正在開啟本機歷史資料庫…</p></section>
         <div class="editor-section">
             <div id="basic" class="editor-title workflow-anchor">📍 當前服務對象</div>
             <input type="text" id="i-h" placeholder="家庭名稱（或以頓號分隔毛寶名）" oninput="syncText()">
@@ -335,7 +350,7 @@
 <div class="btn-stack">
                 <button id="gen-3" class="btn btn-gen" onclick="generate(3)">🚀 產生第 03 頁高清圖</button>
                 <button id="dl-3" class="btn btn-dl" onclick="trigDL(3)">📥 下載</button>
-            </div></div><center><button class="tag-btn" style="background:#999; color:white; padding:10px 20px;" onclick="rs()">↺ 下一戶：徹底抹除暫存</button></center>
+            </div><button id="archive-complete" type="button" class="btn btn-gen" style="width:100%;margin-top:14px" disabled>完成本次照護・本機歸檔</button></div><center><button id="archive-next" type="button" class="v75-add" disabled>下一戶／返回家庭選擇</button></center>
     </div>
 
     <div id="render-stage">
@@ -413,7 +428,7 @@
     const medicalDefs=[['feed','已餵藥'],['apply','已擦藥'],['eye','已點眼藥'],['ear','已點耳藥'],['supplement','已餵保養品']];
     const bodyDefs=[['soft','軟便'],['diarrhea','腹瀉'],['straining','排便困難'],['appetite-change','食慾變化'],['skin','皮膚異常'],['discharge','眼鼻分泌物']];
     let assignments={}, legacyHealth={}, photoMoveBusy=false;
-    let db, pageBlobs = {}, ready = false, revision = 0;
+    let db, pageBlobs = {}, ready = false, revision = 0, archiveContext=null, archiveEditHook=null, archiveLock=false;
     const photoInputs = Array.from(document.querySelectorAll('.photo-box-edit input'));
     const photoVersions = {};
     const pendingPhotos = new Set();
@@ -582,7 +597,7 @@
     window.addEventListener('scroll',()=>{if(scrollFrame)return;scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;syncAnchorOnScroll();});},{passive:true});
     workflowNav.querySelectorAll('[data-anchor]').forEach(b=>b.addEventListener('click',()=>jumpTo(b.dataset.anchor)));
     async function workflowBack(){
-        if(photoMoveBusy||drag?.active)return;
+        if(photoMoveBusy||archiveLock||drag?.active)return;
         if(workflowTrail.length>1){workflowTrail.pop();jumpTo(workflowTrail[workflowTrail.length-1],false);return;}
         if(currentAnchor!=='basic'){workflowTrail=['basic'];jumpTo('basic',false);return;}
         if(leaveBusy||!confirm('確定要離開照護日誌嗎？本次資料將保留在本機暫存。'))return;
@@ -621,6 +636,7 @@
     function invalidate() {
         revision++;
         pageBlobs = {};
+        if(ready&&!archiveLock)archiveEditHook?.();
         document.querySelectorAll('.btn-dl').forEach(b => b.classList.remove('active'));
         [1,2,3].forEach(n => document.getElementById(`gen-${n}`).innerText = `🚀 產生第 0${n} 頁高清圖`);
     }
@@ -669,7 +685,7 @@
             fields:Object.fromEntries(fields.map(id => [id,document.getElementById(id).value])),
             tags:Array.from(document.querySelectorAll('.tag-btn.active')).map(x => x.innerText),
             choices:Array.from(document.querySelectorAll('.assessment-field input:checked, input[name="garbage"]:checked')).filter(x=>x.name&&!x.dataset.stoolField).map(x => [x.name,x.value]),
-            stoolGroups:collectPoop(), health:readHealth(), petAssignments:assignments, legacyHealth, followReasons:followReasons(), schema:75
+            stoolGroups:collectPoop(), health:readHealth(), petAssignments:assignments, legacyHealth, followReasons:followReasons(), schema:75, archiveContext:archiveContext?{...archiveContext}:null
         };
     }
     function persistDraft() {
@@ -683,6 +699,21 @@
         if (!draft) {
             try { draft = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch(error) { draft = null; }
         }
+        applyDraft(draft);
+        await Promise.all(photoInputs.map(async input => {
+            const data=await readDB('photos',input.dataset.id);
+            if(data)updateMirror(input,data);
+        }));
+    }
+    function applyDraft(draft) {
+        fields.forEach(id=>document.getElementById(id).value=id==='i-s'?'ㄌㄌ':'');
+        assignments={};legacyHealth={};archiveContext=draft?.archiveContext||null;
+        document.querySelectorAll('.assessment-field input[type="radio"],.assessment-field input[type="checkbox"],input[name="garbage"]').forEach(i=>i.checked=false);
+        document.querySelectorAll('.tag-btn').forEach(b=>b.classList.remove('active'));
+        document.getElementById('legacy-window-tag').hidden=true;
+        observationDefs.forEach(([key])=>document.getElementById('phrase-'+key).value='');
+        document.getElementById('follow-flag').checked=false;
+        document.getElementById('poop-groups').replaceChildren();addPoopGroup({},false);
         if (draft) {
             fields.forEach(id => { if (typeof draft.fields?.[id] === 'string') document.getElementById(id).value = draft.fields[id]; });
             assignments=draft.petAssignments&&typeof draft.petAssignments==='object'?draft.petAssignments:{};
@@ -706,10 +737,6 @@
             });
         }
         syncText(false);
-        await Promise.all(photoInputs.map(async input => {
-            const data = await readDB('photos',input.dataset.id);
-            if (data) updateMirror(input,data);
-        }));
     }
     function addBadge(container, text) {
         const span = document.createElement('span'); span.className = 'tag-badge'; span.innerText = text; container.appendChild(span);
@@ -727,7 +754,7 @@
         const staff = document.getElementById('i-s').value;
         document.getElementById('workflow-family').textContent = '當前服務對象：' + (pet.trim() || '尚未填寫');
         const now = new Date();
-        const time = `${now.getFullYear()}/${now.getMonth()+1}/${now.getDate()} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
+        const time = archiveContext?.date ? archiveContext.date.replaceAll('-','/')+(archiveContext.visitLabel?' '+archiveContext.visitLabel:'') : `${now.getFullYear()}/${now.getMonth()+1}/${now.getDate()} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
         document.querySelectorAll('.h-sync').forEach(el => el.innerText = `今日到誰家：${pet} / 負責保姆：${staff}`);
         document.querySelectorAll('.h-date').forEach(el => el.innerText = `日期：${time}`);
         ['f','w','p','m','b','t'].forEach(id => document.getElementById(`stg-${id}`).innerText = document.getElementById(`i-${id}`).value);
@@ -818,7 +845,7 @@
         });
     }
     async function movePhoto(source,target,swap=false){
-        if(!ready||photoMoveBusy||!source||!target||source===target)return false;
+        if(!ready||photoMoveBusy||archiveLock||!source||!target||source===target)return false;
         photoMoveBusy=true;photoInputs.forEach(i=>i.disabled=true);document.querySelectorAll('.photo-remove,.photo-move').forEach(b=>b.disabled=true);
         try{
             await Promise.allSettled([...pendingPhotos]);const {src,dst}=await atomicMove(source,target,swap);
@@ -879,7 +906,7 @@
         if(box.closest('.photo-expandable') && box.dataset.extra==='true') setPhotoExpanded(box.closest('.photo-expandable'),true);
     }
     function pv(input) {
-        const file = input.files[0]; if (!file || !ready || photoMoveBusy) return;
+        const file = input.files[0]; if (!file || !ready || photoMoveBusy || archiveLock) return;
         const version = (photoVersions[input.dataset.id] || 0) + 1; photoVersions[input.dataset.id] = version;
         const task = (async () => {
             try {
@@ -897,12 +924,12 @@
         pendingPhotos.add(task); task.finally(() => pendingPhotos.delete(task));
     }
     async function removePhoto(input) {
-        if(!ready||photoMoveBusy)return;
+        if(!ready||photoMoveBusy||archiveLock)return;
         photoVersions[input.dataset.id] = (photoVersions[input.dataset.id] || 0) + 1;
-        try {await writeDB('photos',store=>store.delete(input.dataset.id));clearPhotoMirror(input);invalidate();}
-        catch(error){storageError();}
+        const task=(async()=>{try {await writeDB('photos',store=>store.delete(input.dataset.id));clearPhotoMirror(input);invalidate();}catch(error){storageError();}})();pendingPhotos.add(task);try{await task;}finally{pendingPhotos.delete(task);}
     }
     async function rs() {
+        if(window.liliArchive){return window.liliArchive.next();}
         if (!ready || photoMoveBusy || !confirm('清除這份新版日誌，開始下一戶？')) return;
         ready = false;
         photoInputs.forEach(input => { input.disabled = true; photoVersions[input.dataset.id] = (photoVersions[input.dataset.id] || 0) + 1; });
@@ -914,7 +941,7 @@
             localStorage.removeItem(STORAGE_KEY); location.reload();
         } catch(error) { ready = true; photoInputs.forEach(input => input.disabled = false); storageError(); }
     }
-    async function generate(num) {
+    async function generate(num,quiet=false) {
         if (!ready || photoMoveBusy) return;
         if(num===2&&Object.keys(legacyHealth).some(k=>['energy','appetite','mood'].includes(k))){alert('仍有舊版星等暫存，請先確認並選擇新版觀察樣態，或清除舊紀錄。');jumpTo('health');return;}
         await Promise.allSettled(Array.from(pendingPhotos));
@@ -936,8 +963,8 @@
             const n = new Date();
             const ts = `${n.getFullYear()}${String(n.getMonth()+1).padStart(2,'0')}${String(n.getDate()).padStart(2,'0')}_${String(n.getHours()).padStart(2,'0')}${String(n.getMinutes()).padStart(2,'0')}`;
             pageBlobs[num] = {blob,name:`[ㄌㄌ照護]_${petName}_${names[num-1]}_${ts}.jpg`};
-            btn.innerText = '✅ 成功'; dlBtn.classList.add('active'); alert(`✅ 第 0${num} 頁高清報告已備妥！`);
-        } catch(error) { btn.innerText = '❌ 請重試'; alert('圖片尚未準備完成，請確認網路後重新產生。'); }
+            btn.innerText = '✅ 成功'; dlBtn.classList.add('active'); if(!quiet)alert(`✅ 第 0${num} 頁高清報告已備妥！`);
+        } catch(error) { btn.innerText = '❌ 請重試'; if(!quiet)alert('圖片尚未準備完成，請確認網路後重新產生。'); }
         finally { btn.disabled = false; }
     }
     function trigDL(num) {
@@ -947,6 +974,34 @@
         setTimeout(() => URL.revokeObjectURL(url),60000);
     }
 
+    window.liliEditor={
+      ready:()=>ready, context:()=>archiveContext?{...archiveContext}:null,
+      busy:()=>photoMoveBusy||archiveLock||Array.from(document.querySelectorAll('.btn-gen')).some(b=>b.id.startsWith('gen-')&&b.disabled),
+      onEdit:fn=>archiveEditHook=fn, revision:()=>revision,
+      capture:()=>structuredClone(captureDraft()), roster:()=>roster(),
+      freeze(flag){archiveLock=flag;document.querySelectorAll('.editor-section:not(#archive-panel),#workflow-nav').forEach(e=>e.inert=flag);photoInputs.forEach(i=>i.disabled=flag||!ready);},
+      async settle(){await Promise.allSettled([...pendingPhotos]);},
+      async photos(){await this.settle();const pairs=await Promise.all(photoInputs.map(async i=>[i.dataset.id,await readDB('photos',i.dataset.id)]));return Object.fromEntries(pairs.filter(([,v])=>v));},
+      async setContext(context){const draft={...captureDraft(),archiveContext:context};await writeDB('state',s=>s.put(draft,'draft'));archiveContext=context;try{localStorage.setItem(STORAGE_KEY,JSON.stringify(draft));}catch{}syncText(false);},
+      async replace(draft,photos={},reports={}){
+        if(!archiveLock||!ready)throw Error('工作區尚未鎖定');
+        await this.settle();
+        const tx=db.transaction(['photos','state'],'readwrite'),ps=tx.objectStore('photos'),st=tx.objectStore('state');
+        ps.clear();for(const input of photoInputs){const data=photos[input.dataset.id];if(data)ps.put(data,input.dataset.id);}
+        st.put(draft,'draft');
+        await new Promise((ok,no)=>{tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error||Error('切換暫存未完成'));});
+        try{localStorage.setItem(STORAGE_KEY,JSON.stringify(draft));}catch{}
+        photoInputs.forEach(i=>clearPhotoMirror(i));document.querySelectorAll('.photo-expandable').forEach(g=>setPhotoExpanded(g,false));
+        applyDraft(draft);for(const i of photoInputs)if(photos[i.dataset.id])updateMirror(i,photos[i.dataset.id]);
+        invalidate();for(const n of [1,2,3])if(reports[n] instanceof Blob){pageBlobs[n]={blob:reports[n],name:'[ㄌㄌ照護]_'+(draft.fields?.['i-h']||'未命名')+'_0'+n+'.jpg'};document.getElementById('dl-'+n).classList.add('active');document.getElementById('gen-'+n).innerText='✅ 已備妥';}
+        jumpTo('basic');
+      },
+      async renderAll(){const result={};for(const n of [1,2,3]){if(!pageBlobs[n])await generate(n,true);if(pageBlobs[n])result[n]=pageBlobs[n].blob;}return result;},
+      reports:()=>Object.fromEntries(Object.entries(pageBlobs).map(([k,v])=>[k,v.blob])),
+      jump:jumpTo
+    };
+
 </script>
+<script type="module" src="archive-ui.mjs"></script>
 </body>
 </html>

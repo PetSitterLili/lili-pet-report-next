@@ -21,7 +21,7 @@ function cloudButton(text,handler){const b=el('button',text,'archive-button');b.
 const connectButton=cloudButton('連接 Google Drive',connectCloud),retryButton=cloudButton('重新同步',()=>scheduleCloud(0)),disconnectButton=cloudButton('中斷連線',()=>{vault?.disconnect();clearTimeout(cloudTimer);cloudLabel('雲端未連接；本機紀錄保留');refreshPending().catch(displayError);updateCloudButtons();}),refreshButton=cloudButton('更新歷史列表',()=>run(async()=>{needsRefresh=false;await render();updateCloudButtons();}));
 cloudActions.append(connectButton,retryButton,disconnectButton,refreshButton);cloudPanel.append(cloudStatus,cloudActions);
 function updateCloudButtons(){const connected=!!vault?.connected();connectButton.hidden=connected;connectButton.disabled=authActive||!CLIENT_ID;retryButton.hidden=!connected;retryButton.disabled=cloudActive;disconnectButton.hidden=!connected;disconnectButton.disabled=cloudActive;refreshButton.hidden=!needsRefresh;refreshButton.disabled=busy;}
-function continueCloud(){return !!vault?.connected()&&navigator.onLine&&!document.hidden&&!busy&&!E.busy()&&!dirty&&!idleTask&&Date.now()-lastInteraction>=1800;}
+function continueCloud(){return !!vault?.connected()&&navigator.onLine&&!document.hidden&&!busy&&!E.busy()&&(!dirty||!E.context())&&!idleTask&&Date.now()-lastInteraction>=1800;}
 function scheduleCloud(delay=2800){clearTimeout(cloudTimer);if(!vault?.connected())return;cloudTimer=setTimeout(runCloud,delay);}
 async function connectCloud(){
  if(authActive||!CLIENT_ID)return;authActive=true;updateCloudButtons();cloudLabel('Google 授權中');

@@ -1,0 +1,51 @@
+<!doctype html><meta charset="utf-8"><title>Isolated real Drive failure acceptance</title>
+<button id="go">開始隔離雲端異常驗收</button><pre id="log"></pre>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script type="module">
+import {openArchive} from '../archive-store.mjs';
+import {DriveVault,requestGoogleToken,sha256} from '../drive-vault.mjs';
+import {SyncEngine,resolveHeads} from '../archive-sync.mjs';
+import {newFamily,newPeriod,newVisit,buildSnapshot} from '../archive-model.mjs';
+import {CLIENT_ID,VAULT_MODE} from '../drive-config.mjs';
+const log=document.querySelector('#log'),phase=x=>{document.body.dataset.phase=x;log.textContent+=x+'\n'},assert=(label,ok)=>{if(!ok)throw Error(label);log.textContent+='PASS '+label+'\n';};
+const wait=async(fn)=>{for(let i=0;i<240;i++){if(fn())return;await new Promise(r=>setTimeout(r,250));}throw Error('controller did not restore network');};
+function randomPhoto(){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1600;const c=canvas.getContext('2d'),im=c.createImageData(1600,1600);for(let i=0;i<im.data.length;i+=65536)crypto.getRandomValues(im.data.subarray(i,Math.min(i+65536,im.data.length)));for(let i=3;i<im.data.length;i+=4)im.data[i]=255;c.putImageData(im,0,0);return canvas.toDataURL('image/png');}
+function fixtureReports(){const c=document.createElement('canvas');c.width=400;c.height=600;const ctx=c.getContext('2d');ctx.fillStyle='#ede6f0';ctx.fillRect(0,0,400,600);ctx.fillStyle='#302040';ctx.font='20px sans-serif';ctx.fillText('SYNTHETIC TEST ONLY',40,80);return new Promise(r=>c.toBlob(b=>r({1:b,2:b,3:b}),'image/jpeg',.9));}
+const KEY='lili-isolated-restart-fixture-v1';
+document.getElementById('go').onclick=async()=>{
+ let db,vault;
+ try{
+ if(VAULT_MODE!=='test'||location.hostname!=='localhost'||location.port!=='8765')throw Error('isolated environment only');
+ document.getElementById('go').disabled=true;phase('authorizing');const grant=await requestGoogleToken(CLIENT_ID);
+ const saved=JSON.parse(localStorage.getItem(KEY)||'null');
+ if(!saved){
+  const name='LiliRestart-'+crypto.randomUUID();db=await openArchive(name);
+  let held=false;vault=new DriveVault(db,{mode:'test',fetcher:async(url,opts)=>{
+   const response=await globalThis.fetch(url,opts);
+   if(opts.method==='PUT'&&response.status===308&&!held){held=true;phase('confirmed-partial-close-now');await new Promise(()=>{});}
+   return response;
+  }});
+  await vault.connect(grant.token,grant.expiresIn);const engine=new SyncEngine(db,vault);
+  const family=newFamily('隔離關閉重開驗收 '+crypto.randomUUID().slice(0,8),['虛構毛寶']);await db.saveFamily(family);
+  const period=newPeriod(family.id,'2026-12-13','2026-12-14',1);await db.savePeriod(period);const initial=await engine.sync();if(initial.errors.length)throw Error('parents not synced');
+  const photo=randomPhoto(),reports=await fixtureReports(),draft={fields:{'i-m':'虛構關閉重開驗收'},stoolGroups:[{count:'1',valid:true,tags:{}}],health:{medical:[]},followReasons:[]};
+  const visit=await db.saveVisit(buildSnapshot({visit:newVisit(family.id,period.id,'2026-12-13','重開測試'),family,period,draft,photos:{p1:photo},reports,complete:true}));
+  const hash=await sha256(new Blob([photo],{type:'text/plain'}));const reportHashes=await Promise.all([1,2,3].map(n=>sha256(reports[n])));
+  localStorage.setItem(KEY,JSON.stringify({name,id:visit.id,hash,reportHashes}));
+  phase('uploading');await engine.sync();throw Error('expected test page to close during partial upload');
+ }
+ db=await openArchive(saved.name);const visit=await db.get('visits',saved.id);
+ assert('previous working snapshot survives closed page',!!visit&&visit.status==='completed'&&visit.syncState!=='synced'&&await sha256(new Blob([visit.photos.p1],{type:'text/plain'}))===saved.hash);
+ assert('all three local JPEGs survive close',(await Promise.all([1,2,3].map(async n=>await sha256(visit.reports[n])===saved.reportHashes[n-1]))).every(Boolean));
+ vault=new DriveVault(db,{mode:'test'});await vault.connect(grant.token,grant.expiresIn);assert('new instance has no retained session capabilities',vault.sessions.size===0);
+ const engine=new SyncEngine(db,vault);const resumed=await engine.sync();log.textContent+='Retry '+JSON.stringify(resumed.errors.map(e=>e.message))+'\n';
+ assert('real restart upload succeeds',!resumed.errors.length&&(await db.get('visits',visit.id)).syncState==='synced');
+ const inv=await vault.inventory(),graph=resolveHeads(inv);assert('one cloud visit head and one stored original',!!graph.get('visit:'+visit.id)?.head&&inv.filter(x=>x.appProperties.entity===visit.id&&x.appProperties.role==='original-photo').length===1);
+ const restoredDB=await openArchive('LiliRestartReadback-'+crypto.randomUUID()),restoredVault=new DriveVault(restoredDB,{mode:'test'});await restoredVault.connect(grant.token,grant.expiresIn);
+ const restored=await new SyncEngine(restoredDB,restoredVault).sync();const row=await restoredDB.get('visits',visit.id);assert('fresh archive restores exact original',!restored.errors.length&&!!row&&await sha256(new Blob([row.photos.p1],{type:'text/plain'}))===saved.hash);
+ assert('fresh archive restores all report hashes',(await Promise.all([1,2,3].map(async n=>await sha256(row.reports[n])===saved.reportHashes[n-1]))).every(Boolean));
+ const retry=await engine.sync(),after=await vault.inventory();assert('repeated sync creates no duplicate cloud files',!retry.errors.length&&retry.pushed===0&&after.length===inv.length);
+ restoredVault.disconnect();restoredDB.close();localStorage.removeItem(KEY);phase('ALL RESTART CHECKS PASSED');document.title='PASS';
+ }catch(e){log.textContent+='FAIL '+e.message;document.title='FAIL';}finally{vault?.disconnect();db?.close();}
+};
+</script>

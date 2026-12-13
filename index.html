@@ -472,11 +472,12 @@
         if(!meaningful.length)return '';
         const valid=meaningful.filter(g=>g.valid),positive=valid.filter(g=>Number(g.count)>0);
         const total=positive.reduce((a,g)=>a+Number(g.count),0),incomplete=meaningful.some(g=>!g.valid);
-        const describe=g=>Object.values(g.tags).join('、');
-        const detail=positive.filter(g=>g.location||describe(g)).map(g=>(g.location?g.location+'的':'')+g.count+' 份'+(describe(g)?'呈現'+describe(g):''));
+        const describe=g=>{const parts=Object.values(g.tags);return parts.length>1?parts.slice(0,-1).join('、')+'且'+parts[parts.length-1]:parts[0]||'';};
+        const detail=positive.filter(g=>g.location||describe(g)).map(g=>(g.location?g.location+'的':'')+g.count+' 份'+(describe(g)?describe(g):''));
         let sentence='';
         if(valid.length&&total>0){sentence='本次'+(incomplete?'已記錄':'共清理')+'便便 '+total+' 份';if(detail.length)sentence+='，其中'+detail.join('；另外 ');sentence+='。';}
         else if(valid.length&&!incomplete)sentence='本次未觀察到便便。';
+        else if(valid.length)sentence='本次已記錄的便便數量為 0 份。';
         const noCount=meaningful.filter(g=>!g.valid&&describe(g)).map(g=>(g.location?g.location+'：':'')+describe(g));
         if(noCount.length)sentence+=(sentence?'':'便便觀察：')+(sentence?'另外觀察到':'')+noCount.join('；')+'。';
         const zeros=valid.filter(g=>Number(g.count)===0&&g.location);
@@ -517,6 +518,7 @@
         if(health.manualFollow)reasons.push('手動標記持續留意');return [...new Set(reasons)];
     }
     function renderHealth(){
+        if(chosen('vomit')!=='有')delete assignments.vomit;
         updatePetPickers();
         const h=readHealth(),summary=document.getElementById('stg-assessment');summary.replaceChildren();
         observationDefs.forEach(([key])=>document.getElementById('phrase-'+key).hidden=!chosen(key));
@@ -695,6 +697,7 @@
             if ((draft.tags || []).includes('✅門窗鎖閉確認')) legacy.hidden = false;
             document.querySelectorAll('.tag-btn').forEach(b => b.classList.toggle('active', (draft.tags || []).includes(b.textContent.trim())));
             document.querySelectorAll('.assessment-field input[type="radio"], .assessment-field input[type="checkbox"], input[name="garbage"]').forEach(input => {
+                if(input.dataset.stoolField)return;
                 input.checked = (draft.choices || []).some(([name,value]) => {
                     const renamedFoodActions = {'已給新罐罐':'已給新濕食','已加水':'濕食已加水','已加保養品':'濕食已加保養品','濕食已加保健品':'濕食已加保養品','已加保健品':'濕食已加保養品'};
                     const savedValue = name === 'food-actions' ? (renamedFoodActions[value] || value) : value;
@@ -789,7 +792,7 @@
         renderDetails('stg-p-options',toilet);
     }
     function tg(button) { button.classList.toggle('active'); if(button.id==='legacy-window-tag'&&!button.classList.contains('active'))button.hidden=true; syncText(); }
-    function clearChoice(name) { document.querySelectorAll(`input[name="${name}"]`).forEach(i => i.checked = false); syncText(); }
+    function clearChoice(name) { document.querySelectorAll(`input[name="${name}"]`).forEach(i => i.checked = false); if(name==='vomit')delete assignments.vomit; syncText(); }
     function stageFor(input) {
         let id = input.getAttribute('onchange').match(/'([^']+)'/)[1];
         if (['stg-p25','stg-p36','stg-p32'].includes(id)) id += '-wrap';

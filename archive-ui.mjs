@@ -38,6 +38,7 @@ async function saveCurrent(complete=false,force=false){
  if(existing&&working&&existing.revision!==working.revision)throw Error('另一個視窗已修改此趟次，請勿覆蓋');
  if(!existing&&(!working||working.id!==ctx.id))throw Error('找不到工作中的趟次');
  const visit=existing||working;verifyParents(visit,f,p);
+ if(E.revision()!==startRev){if(complete)throw Error('保存期間內容已變更，請重試');schedule();return working;}
  const unchanged=sameSnapshot(snapshotDraft,photos,existing);
  if(unchanged&&!complete){working=existing;dirty=false;E.restoreReports(existing.reports);return existing;}
  let reports=E.reports();

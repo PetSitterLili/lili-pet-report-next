@@ -1,10 +1,10 @@
 import {assertId,assertRevision,verifyParents,reportReady,validDate} from './archive-model.mjs';
 // Separate from V7 draft DB; never clears or deletes other databases or families.
 export const ARCHIVE_DB='LiliReportHistory_V8';
-const STORES=['families','periods','visits','queue','cloud'];
+const STORES=['families','periods','visits','queue','cloud','conflicts'];
 const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});
 export function openArchive(name=ARCHIVE_DB){
- return new Promise((ok,no)=>{const r=indexedDB.open(name,2);r.onupgradeneeded=()=>{for(const key of STORES)if(!r.result.objectStoreNames.contains(key))r.result.createObjectStore(key,{keyPath:'id'});};r.onsuccess=()=>{const db=r.result;db.onversionchange=()=>db.close();ok(new ArchiveStore(db));};r.onerror=()=>no(r.error);r.onblocked=()=>no(Error('歷史資料庫暫時被其他頁面使用'));});
+ return new Promise((ok,no)=>{const r=indexedDB.open(name,3);r.onupgradeneeded=()=>{for(const key of STORES)if(!r.result.objectStoreNames.contains(key))r.result.createObjectStore(key,{keyPath:'id'});};r.onsuccess=()=>{const db=r.result;db.onversionchange=()=>db.close();ok(new ArchiveStore(db));};r.onerror=()=>no(r.error);r.onblocked=()=>no(Error('歷史資料庫暫時被其他頁面使用'));});
 }
 export class ArchiveStore{
  constructor(db){this.db=db;}
@@ -70,5 +70,26 @@ export class ArchiveStore{
    await req(s[table].put(record));await req(s.cloud.put({id:'head:'+kind+':'+record.id,...head,localRevision:record.revision}));return record;
   });
  }
+ // A conflict choice is a single transaction; both complete snapshots are retained locally.
+ async resolveVisit({local,remote,head,choice}){
+  if(!['local','remote'].includes(choice)||local.id!==remote.id||local.familyId!==remote.familyId||local.periodId!==remote.periodId||local.date!==remote.date||local.visitLabel!==remote.visitLabel)throw Error('趟次識別不一致，不能選擇版本');
+  if(!/^[a-f0-9]{64}$/.test(head.hash)||!Number.isSafeInteger(local.revision)||!Number.isSafeInteger(remote.revision)||head.remoteRevision!==remote.revision)throw Error('版本識別不符');
+  const picked=choice==='local'?local:remote,other=choice==='local'?remote:local;
+  if(other.status==='completed'&&picked.status!=='completed')throw Error('不能將已完成照護降回草稿，請保留已完成版本');
+  return this.tx(['families','periods','visits','queue','cloud','conflicts'],'readwrite',async s=>{
+   const [current,f,p]=await Promise.all([req(s.visits.get(local.id)),req(s.families.get(local.familyId)),req(s.periods.get(local.periodId))]);
+   if(!current||current.revision!==local.revision||current.familyId!==local.familyId||current.periodId!==local.periodId)throw Error('本機版本已變更，請重新比較');
+   if(!f||!p)throw Error('家庭或週期不存在');verifyParents(current,f,p);verifyParents(remote,f,p);
+   const backup={id:'backup-'+crypto.randomUUID(),visitId:local.id,familyId:local.familyId,periodId:local.periodId,date:local.date,visitLabel:local.visitLabel,createdAt:new Date().toISOString(),choice,local:current,remote,head};
+   await req(s.conflicts.put(backup));
+   const next=choice==='local'?{...current,revision:Math.max(current.revision,remote.revision)+1,updatedAt:backup.createdAt}:remote;
+   const state=next.status==='completed'&&!reportReady(next.reports)?'pending-render':choice==='local'?'waiting':'synced';
+   const record={...next,syncState:state};
+   await req(s.visits.put(record));await req(s.cloud.put({id:'head:visit:'+local.id,...head,localRevision:remote.revision}));
+   await req(s.queue.put({id:local.id,familyId:local.familyId,periodId:local.periodId,revision:record.revision,state,attempts:0,updatedAt:record.updatedAt,remote:choice==='remote'?{familyId:local.familyId,periodId:local.periodId,visitId:local.id,revision:record.revision}:null}));
+   return {record,backupId:backup.id};
+  });
+ }
+ async conflictBackups(){return this.tx(['conflicts'],'readonly',s=>new Promise((ok,no)=>{const out=[],r=s.conflicts.openCursor();r.onerror=()=>no(r.error);r.onsuccess=()=>{const c=r.result;if(!c){ok(out);return;}const {local,remote,...meta}=c.value;out.push(meta);c.continue();};}));}
  close(){this.db.close();}
 }
